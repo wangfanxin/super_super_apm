@@ -586,7 +586,30 @@ namespace super_planner {
                 }
 
                 /// 1) Check a series of early termination conditions.
-                if (!gi_.new_goal && last_exp_traj_info.getSFCSize() == 1 && last_exp_traj_info.connectedToGoal()) {
+                /// WHTF-NO-NEED-BLOCKED (2026-11-29): the early NO_NEED return keeps the OLD plan even when the
+                /// map has GAINED a new obstacle.  This is exactly the grazing-pillar failure (§146): the trunk is
+                /// occluded until ~2 s before the crossing, the single-corridor plan was never revised, and the
+                /// aircraft flew through it.  Sample the remaining committed trajectory against the inflated map;
+                /// if it is now blocked, FORCE a real re-plan instead of returning NO_NEED.
+                bool committed_now_blocked = false;
+                if (!gi_.new_goal && !cmd_traj_info_.empty()) {
+                    const double _dur = cmd_traj_info_.getTotalDuration();
+                    int _nblk = 0;
+                    for (double _t = std::max(0.0, replan_process_start_TT); _t <= _dur + 1e-9;
+                         _t += std::max(0.05, cfg_.resolution * 2.0)) {
+                        // NOTE: use the NON-inflated occupancy here.  The optimiser only guarantees
+                        // robot_r (0.1 m) while the inflated shell is 0.2 m, so the inflated check flagged
+                        // almost every normal plan (MEASURED 330-409 false "blocked" events per sortie).
+                        if (map_ptr_->isOccupied(cmd_traj_info_.getPos(_t))) { _nblk++; }
+                    }
+                    if (_nblk > 0) {
+                        committed_now_blocked = true;
+                        ros_ptr_->warn(" -- [SUPER] REPLAN-BLOCKED: {} sample(s) of the committed trajectory are "
+                                       "now OCCUPIED in the map -> force re-plan (was NO_NEED)", _nblk);
+                    }
+                }
+                if (!gi_.new_goal && last_exp_traj_info.getSFCSize() == 1 && last_exp_traj_info.connectedToGoal()
+                        && !committed_now_blocked) {
                     if (cfg_.print_log) {
                         ros_ptr_->warn(
                                 " -- [SUPER] Replan, last exp have only one corridor and connected to goal return NONEED.");
@@ -603,7 +626,7 @@ namespace super_planner {
                     }
                 }
 
-                if (!gi_.new_goal &&
+                if (!gi_.new_goal && !committed_now_blocked &&
                     (gi_.goal_p - last_exp_traj.getPos(replan_state_TT)).norm() < cfg_.resolution * 3) {
                     // Return if the traj close to goal
                     out_exp_traj_info = last_exp_traj_info;
