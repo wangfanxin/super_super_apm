@@ -95,6 +95,10 @@ namespace super_planner {
             /// IN-HAND corner here when it advances the goal early, so the new guide MUST pass through it.
             Vec3f via_p{0, 0, 0};
             bool has_via{false};
+            /// WHTF-MEASURED-START (2026-11-29): the next segment starts from the MEASURED position/velocity
+            /// (not from the old plan's progress point), while the old committed trajectory is still used as
+            /// the guide prefix.  This is the "fix DEFER without plan inheritance" handover.
+            bool start_from_measured{false};
         } gi_;
 
         FOVChecker::Ptr fov_checker_;
@@ -157,7 +161,8 @@ namespace super_planner {
                    const Vec3f &goal_v = Vec3f(0, 0, 0),
                    const Vec3f &goal_a = Vec3f(0, 0, 0),
                    const Vec3f &via_p = Vec3f(0, 0, 0),
-                   const bool &has_via = false);
+                   const bool &has_via = false,
+                   const bool &start_from_measured = false);
 
     private:
         RET_CODE generateExpTraj(ExpTraj &last_exp_traj_info,

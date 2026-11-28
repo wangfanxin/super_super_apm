@@ -65,7 +65,8 @@ namespace fsm {
         static bool _policy_checked = false;
         if (!_policy_checked) {
             _policy_checked = true;
-            if (cfg_.handover_policy != "defer" && cfg_.handover_policy != "splice") {
+            if (cfg_.handover_policy != "defer" && cfg_.handover_policy != "splice"
+                    && cfg_.handover_policy != "measured") {
                 std::cout << " -- [Fsm] WARNING: unknown handover_policy '" << cfg_.handover_policy
                           << "' -> falling back to 'defer'" << std::endl;
                 cfg_.handover_policy = "defer";
@@ -112,7 +113,8 @@ namespace fsm {
             // SPLICE handover: one immediate replan on the new goal (new_goal=true).  generateExpTraj then
             // starts from the old committed trajectory's state and keeps the old trajectory as the guide.
             ret_code = planner_ptr_->ReplanOnce(gi_.goal_p, gi_.goal_yaw, true,
-                                                gi_.goal_v, gi_.goal_a, gi_.via_p, gi_.has_via);
+                                                gi_.goal_v, gi_.goal_a, gi_.via_p, gi_.has_via,
+                                                cfg_.handover_policy == "measured");
         } else {
             ret_code = planner_ptr_->ReplanOnce(gi_.goal_p, gi_.goal_yaw, gi_.new_goal,
                                                 gi_.goal_v, gi_.goal_a, gi_.via_p, gi_.has_via);

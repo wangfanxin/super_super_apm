@@ -105,6 +105,7 @@ namespace super_planner {
         gi_.goal_valid = true;
         gi_.via_p = via_p;
         gi_.has_via = has_via;
+        gi_.start_from_measured = false;
         vec_Vec3f viz_pts{goal_p, robot_state_.p};
 
         {
@@ -213,7 +214,8 @@ namespace super_planner {
                              const Vec3f &goal_v,
                              const Vec3f &goal_a,
                              const Vec3f &via_p,
-                             const bool &has_via) {
+                             const bool &has_via,
+                             const bool &start_from_measured) {
         TimeConsuming replan_total_t("ReplanOnce", false);
         std::lock_guard<std::mutex> guard(replan_lock_);
 
@@ -225,6 +227,7 @@ namespace super_planner {
         gi_.goal_valid = true;
         gi_.via_p = via_p;
         gi_.has_via = has_via;
+        gi_.start_from_measured = start_from_measured;
         latest_replan.reset();
         latest_replan.setGoal(goal_p, goal_yaw, robot_state_);
 
@@ -701,6 +704,28 @@ namespace super_planner {
             if (!guide_pos_traj.getState(replan_state_TT, pos_init_state)) {
                 ros_ptr_->warn(" -- [SUPER] Invalid traj or eval t");
                 return FAILED;
+            }
+            /// WHTF-MEASURED-START (2026-11-29): owner-approved DEFER fix.  Instead of waiting for the old
+            /// committed trajectory to end (rest2rest from standstill) or inheriting the old plan's progress
+            /// point (which is 0.2-0.3 m ahead of the vehicle and makes the reference cut the corner), start
+            /// the new segment NOW from the MEASURED pose/velocity, keeping the old trajectory as the guide
+            /// prefix.  The measured velocity is capped like hot_start so a noisy spike cannot dominate.
+            if (gi_.start_from_measured) {
+                Vec3f vm = robot_state_.v;
+                const double vmax = cfg_.exp_traj_cfg.max_vel;
+                if (vm.norm() > vmax && vm.norm() > 1e-6) { vm *= vmax / vm.norm(); }
+                Vec3f am = robot_state_.a;
+                if (am.norm() > cfg_.exp_traj_cfg.max_acc && am.norm() > 1e-6) {
+                    am *= cfg_.exp_traj_cfg.max_acc / am.norm();
+                }
+                std::cout << " -- [SUPER] MEASURED-START: p=(" << robot_state_.p.transpose() << ") v=("
+                          << vm.transpose() << ") | old ref p=(" << pos_init_state.col(0).transpose()
+                          << ") v=(" << pos_init_state.col(1).transpose() << ") dp="
+                          << (pos_init_state.col(0) - robot_state_.p).norm()
+                          << " dv=" << (pos_init_state.col(1) - vm).norm() << std::endl;
+                pos_init_state.col(0) = robot_state_.p;
+                pos_init_state.col(1) = vm;
+                pos_init_state.col(2) = am;
             }
             /// WHTF-REPLAN-START (2026-11-28): measure the difference between the user-proposed
             /// "start the next segment from the PREVIOUS PLAN's progress point" (this branch) and the
