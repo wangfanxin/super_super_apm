@@ -8,6 +8,13 @@ GOAL_PVA=1 CORNER_MODE=bisector CORNER_SPEED=0.9 ARRIVE_M=0.3 PRE_GOAL_M=0.8
 REF_Z_OFFSET_M=0.118 REF_Z_HOLD=2.0 REF_Z_TOL=0.005 REF_Z_LATCH_M=1.2
 EXTRA_PARMS=guided_limits_bench5_vert_agile.parm
 
+## 当前最佳候选（2026-11-29 早晨，_c30b = inf3 + robot_r 0.18）
+final/phase205a-01-01_topdown.png   205a：15/15、W4 +0.038、Q4 全过、Q2 −0.062
+final/phase205b-01-01_topdown.png   205b：15/15、W4 +0.053、Q4 全过、Q2 −0.047（连续第二趟）
+phase208a-01-01 / 203b-01-01        单趟 Q2 达标（208a, −0.002）与 AUDIT/clearance 诊断趟（203b，15 行全过 W4 +0.008）
+final/phase205a-clearance.png       净空图（W4 点净空转正）
+说明：Q2 残余 3–4 cm 为跟踪+定位误差概率抖动（§152/§155/§156）；180d/188a 仍是 Q2 PASS 历史最佳。
+
 ## 当前最优（2026-11-28，round53）
 final/sheet-BEST-180d.png    完美候选（1/2 趟）：15 行全过、W4 +0.084 CLEAR、Q2 **−0.016 PASS**、Q4 全过、
                              Q1=0、Q3 0.161、W6 0.226、P1 PASS(max 0.496)、S1 0.83 s、S2 1 环/3.5 s、handover 13/13
