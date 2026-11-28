@@ -96,6 +96,10 @@ namespace super_planner {
 
         void SetLineNeighborList(const vec_E<Vec3i> &line_seed_neighbor_list);
 
+        /// WHTF-UNKNOWN-FALLBACK (2026-11-29): an all-conservative corridor search can fail while the map is
+        /// still mostly unknown (a fresh take-off); the planner retries once with unknown-as-free.
+        void SetUnknownAsOcc(const bool v) { unknown_as_occ_ = v; }
+
         typedef std::shared_ptr<CorridorGenerator> Ptr;
 
         bool SearchPolytopeOnPath(const vec_Vec3f &path, PolytopeVec &sfcs,

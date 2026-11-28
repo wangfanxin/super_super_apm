@@ -1099,6 +1099,19 @@ namespace super_planner {
             return FAILED;
         }
 
+        if (!bool_ret_code && cfg_.frontend_in_known_free) {
+            // WHTF-UNKNOWN-FALLBACK: retry the corridor once with unknown-as-free (fresh take-off / map edges).
+            cg_ptr_->SetUnknownAsOcc(false);
+            try {
+                bool_ret_code = cg_ptr_->SearchPolytopeOnPath(guide_path, sfc, shifted_sfc_start_pt_,
+                                                              cfg_.use_fov_cut);
+            } catch (const std::exception &e) {
+                bool_ret_code = false;
+            }
+            if (bool_ret_code) {
+                ros_ptr_->warn(" -- [SUPER] corridor conservative search failed -> fallback UNKNOWN_AS_FREE.");
+            }
+        }
         if (!bool_ret_code) {
             ros_ptr_->warn(" -- [SUPER] SearchPolytopeOnPath for new path failed");
             return FAILED;
@@ -1605,10 +1618,20 @@ namespace super_planner {
         RET_CODE ret_es = astar_ptr_->escapePathSearch(start_pt, flag_es, out_path);
         if (ret_es != NO_NEED) {
             if (ret_es != REACH_HORIZON && ret_es != REACH_GOAL) {
-                ros_ptr_->error(
-                        " -- [SUPER] Escape path search failed with [{}], force return.",
-                        RET_CODE_STR[ret_es].c_str());
-                return false;
+                // WHTF-UNKNOWN-FALLBACK: with "unknown as occupied" the escape search can fail simply because the
+                // take-off area is still unknown; retry with unknown-as-free before giving up.
+                if (cfg_.frontend_in_known_free) {
+                    flag_es = ON_PROB_MAP | UNKNOWN_AS_FREE;
+                    ret_es = astar_ptr_->escapePathSearch(start_pt, flag_es, out_path);
+                }
+                if (ret_es != REACH_HORIZON && ret_es != REACH_GOAL && ret_es != NO_NEED) {
+                    ros_ptr_->error(
+                            " -- [SUPER] Escape path search failed with [{}], force return.",
+                            RET_CODE_STR[ret_es].c_str());
+                    return false;
+                }
+            }
+            if (ret_es == REACH_HORIZON || ret_es == REACH_GOAL) {
             } else {
                 start_point_escape_path = out_path;
             }
@@ -1649,6 +1672,23 @@ namespace super_planner {
             } else {
                 fmt::print(fg(fmt::color::indian_red) | fmt::emphasis::bold,
                            " -- [Astar] Path search failed on prob map still failed.\n");
+            }
+        }
+        // WHTF-UNKNOWN-FALLBACK: the conservative (unknown-as-occupied) search can legitimately fail while the
+        // local map is still unknown.  Fall back to unknown-as-free rather than freezing the mission; the
+        // conservative behaviour still applies wherever a known-free route exists.
+        if (ret_code != REACH_HORIZON && ret_code != REACH_GOAL && ret_code != SUCCESS
+                && cfg_.frontend_in_known_free) {
+            flag = ON_INF_MAP | UNKNOWN_AS_FREE | DONT_USE_INF_NEIGHBOR;
+            ret_code = astar_ptr_->pointToPointPathSearch(temp_start_point, goal, flag,
+                                                          temp_plannning_horizon, path);
+            if (ret_code != REACH_HORIZON && ret_code != REACH_GOAL && ret_code != SUCCESS) {
+                flag = ON_PROB_MAP | UNKNOWN_AS_FREE | USE_INF_NEIGHBOR;
+                ret_code = astar_ptr_->pointToPointPathSearch(temp_start_point, goal, flag,
+                                                              temp_plannning_horizon, path);
+            }
+            if (ret_code == REACH_HORIZON || ret_code == REACH_GOAL || ret_code == SUCCESS) {
+                ros_ptr_->warn(" -- [SUPER] Astar conservative search failed -> fallback UNKNOWN_AS_FREE.");
             }
         }
         if (ret_code != REACH_HORIZON && ret_code != REACH_GOAL) {
