@@ -34,6 +34,10 @@ super_planner:
   # Phase 1 round14: Nav2 CheckIfNewPathNeeded-style guide reuse (A/B switch)
   guide_cache_en: true
   handover_policy: defer   # owner-approved policy: defer (old) | splice (immediate handover from old reference)
+  perception_slow_vel: 0.0   # WHTF-PERCEPTION-SLOW (>0: cap max_vel for plans whose guide crosses unobserved cells)
+  debug_audit_period_s: 0.0  # WHTF-DEBUG-AUDIT (0=off; 1=print map-vs-committed audit every 1 s)
+  traj_clearance_check_mode: 0   # WHTF-TRAJ-CLEARANCE: 0=off, 1=log-only, 2=reject plans inside the inflated map
+  traj_clearance_dt: 0.05
   guide_cache_max_age: 1.0
   backup_traj_en: false   # 两轨迹：任意时刻可刹停
   detailed_log_en: false
@@ -314,7 +318,7 @@ rog_map:
     p_free: 0.499
     p_occ: 0.85
     p_hit: 0.9
-    hit_dilation_cells: 2   # WHTF-HIT-DILATION d=2 (10 cm horizontally, +-1 vertically) + LIDAR_POINTS=12000
+    hit_dilation_cells: 2
     p_max: 0.98
     unk_thresh: 1.0
 
@@ -324,6 +328,3 @@ rog_map:
 # L frame: origin on the pad, z up.  Printed map window comes out as
 #   ground -0.65 / ceil 3.15  (see the arithmetic above -- NOT the written values).
 # RViz demo variant: scripts/make_super_viz_config.sh
-  perception_slow_vel: 0.0   # WHTF-PERCEPTION-SLOW: >0 -> cap max_vel when guide crosses unobserved cells
-  traj_clearance_check_mode: 0   # WHTF-TRAJ-CLEARANCE: 0=off, 1=log-only, 2=reject plans inside the inflated map
-  traj_clearance_dt: 0.05

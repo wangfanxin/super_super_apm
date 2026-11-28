@@ -34,6 +34,10 @@ super_planner:
   # Phase 1 round14: Nav2 CheckIfNewPathNeeded-style guide reuse (A/B switch)
   guide_cache_en: true
   handover_policy: defer   # owner-approved policy: defer (old) | splice (immediate handover from old reference)
+  perception_slow_vel: 0.0   # WHTF-PERCEPTION-SLOW (>0: cap max_vel for plans whose guide crosses unobserved cells)
+  debug_audit_period_s: 0.0  # WHTF-DEBUG-AUDIT (0=off; 1=print map-vs-committed audit every 1 s)
+  traj_clearance_check_mode: 0   # WHTF-TRAJ-CLEARANCE: 0=off, 1=log-only, 2=reject plans inside the inflated map
+  traj_clearance_dt: 0.05
   guide_cache_max_age: 1.0
   backup_traj_en: false   # 两轨迹：任意时刻可刹停
   detailed_log_en: false
@@ -249,7 +253,7 @@ astar:
 rog_map:
   resolution: 0.05
   inflation_resolution: 0.1
-  inflation_step: 4   # WHTF-INFLATION-4 experiment: 0.4 m shell (sparse-hit gap closure)   # ★第 88 轮用户指定 = 2★ 地图按 0.1 × 2 = **0.2 m** 膨胀（第 83-87 轮是 1 = 0.1 m）。
+  inflation_step: 4   # ★第 88 轮用户指定 = 2★ 地图按 0.1 × 2 = **0.2 m** 膨胀（第 83-87 轮是 1 = 0.1 m）。
                       #   依据（第 88 轮实测）：两趟达标飞行的**规划**最小柱面净空只有 +0.014 / +0.100 m，
                       #   而跟踪残差是 p50 0.14 / p90 0.34 m ⇒ 净空比残差小一个量级，W4 擦碰是**结构性**的，
                       #   不是跟踪坏。抬到 0.2 m 让规划自己先留出这个量。
@@ -323,6 +327,3 @@ rog_map:
 # L frame: origin on the pad, z up.  Printed map window comes out as
 #   ground -0.65 / ceil 3.15  (see the arithmetic above -- NOT the written values).
 # RViz demo variant: scripts/make_super_viz_config.sh
-  perception_slow_vel: 0.0   # WHTF-PERCEPTION-SLOW: >0 -> cap max_vel when guide crosses unobserved cells
-  traj_clearance_check_mode: 0   # WHTF-TRAJ-CLEARANCE: 0=off, 1=log-only, 2=reject plans inside the inflated map
-  traj_clearance_dt: 0.05

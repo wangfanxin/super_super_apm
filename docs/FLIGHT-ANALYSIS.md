@@ -3585,3 +3585,33 @@ ROG-Map 命中更新新增 `raycasting/hit_dilation_cells`（默认 0）：每�
      选 1 趟飞行在 t≈45–52 s 抓取该柱附近区域，离线对照"占用格 vs 轨迹/走廊"；
   2. 若能确认是走廊/优化器忽略占用，再对症修（收紧 CIRI 或对 SFC 做碰撞后校验）。
 - 1.35 最佳仍 180d/188a；本轮无飞行。
+
+## 152. round 69：配置键错位 bug + 审计飞行 203b——Q2/W4 的"净空预算 vs 定位+跟踪误差"定量结论（2026-11-29）
+
+### 152.1 重要 bug：4 个配置键放错了 YAML 段
+`perception_slow_vel / debug_audit_period_s / traj_clearance_check_mode / traj_clearance_dt` 被错误写在
+**`rog_map:` 段**（正确位置是 `super_planner:`），加载器一直报 `Load param ... failed, use default`：
+- 因此 **195/196（perception-slow）、201/202 的部分 TRAJ-CLEARANCE、以及更早的 clearance 日志全部未生效**，
+  "PERCEPTION-SLOW 触发 0 次 = 地图判 KNOWN_FREE" 的结论**无效**（功能当时是关的）；
+- 已修正（4 个键移回 `super_planner:`），并从修好的 base 重新生成 dil/dil2/inf4/pslow/splice/meas/audit 各配置；
+  删除了 safe/unkc/clrlog/clrrej/inf3 等过期变体。
+
+### 152.2 审计飞行 203b（AUDIT 1 s + TRAJ-CLEARANCE log-only，15 行全过、W4 +0.008）
+- 93 条 AUDIT（map-vs-committed）：在接触时刻 t≈112.4 附近的 committed 轨迹上，
+  **最近 OCCUPIED 格距离 = 0.16–0.44 m**（多数 0.16–0.26），最近 inflated 格 = 0.01–0.20 m；
+- 真值接触点 body margin −0.092（W4 点净空 +0.008，Q2=−0.092）；
+- LIO 在接触时刻误差：**203b 0.075 m**（192a 0.024 m），全程 APE p95 0.10、max 0.14；
+- 因此 **净空预算**：规划在**地图系**离占用格仅 0.16–0.26 m（且 MINCO 会挤到 inflated 壳里 0.01–0.2 m），
+  而真值系还有 LIO 误差 0.02–0.10 m + 跟踪误差 ~0.09–0.19 m → 合计经常超过预算 → 1–2 cm 级接触。
+
+### 152.3 定量结论
+**Q2/W4 = "规划净空（~0.16–0.26 m）< LIO 误差（~0.06–0.10 m）+ 跟踪误差（~0.10–0.19 m）"的预算问题**，
+不是"地图看不到柱子"（AUDIT 证明占用格就在 0.16–0.44 m 内），也不是 A*/SFC 完全忽略占用
+（TRAJ-CLEARANCE 显示 MINCO 会挤进 inflated 壳，但离 OCCUPIED 仍有 0.16+）。
+- 要稳定 Q2≥−0.02（真值表面 ≥0.08 m）需要：规划净空 ≥ 0.08 + 跟踪 0.15 + LIO 0.08 ≈ **0.3 m**；
+- 当前 A* 膨胀 0.2、optimizer 仅 robot_r 0.1 → 中间 0.2 的差额被 MINCO 吃掉（实测 0.16–0.26）；
+- 可选修法：(a) 让 optimizer 也遵守 ~0.3 净空（CIRI/边界 robot_r 0.3，之前 r0.2 已导致失败，需配套走廊放宽）；
+  (b) 提高 LIO 精度（halve APE）；(c) 接受 W4/Q2 边界、进入速度阶梯。
+
+### 152.4 现状
+- 最佳仍 180d/188a（Q2 PASS）；203b 为**唯一同时带 AUDIT/clearance 日志且 15 行全过**的诊断趟（W4 +0.008）。

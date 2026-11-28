@@ -1370,6 +1370,38 @@ namespace super_planner {
         latest_replan.setExpYawTraj(temp_yaw_traj);
         latest_replan.setExpTraj(temp_exp_traj);
 
+        /// WHTF-DEBUG-AUDIT (2026-11-29): map-vs-trajectory audit.  For the committed trajectory, print how many
+        /// samples have an OCCUPIED cell (prob map) or inflated-occupied cell (inf map) within 0.6 m, and the
+        /// closest such cell.  If the closest occupied cell is far (>0.5 m) at a point where the trajectory later
+        /// touches a trunk, the MAP lacked the obstacle; if it is ~0, the PLANNER ignored it.
+        if (cfg_.debug_audit_period_s > 0.0) {
+            static double _last_audit_wt = -1e9;
+            const double _now = ros_ptr_->getSimTime();
+            if (_now - _last_audit_wt >= cfg_.debug_audit_period_s) {
+                _last_audit_wt = _now;
+                const double _dur = temp_exp_traj.getTotalDuration();
+                int _n_occ = 0, _n_inf = 0;
+                double _min_occ = 1e9, _min_inf = 1e9;
+                for (double _t = 0.0; _t <= _dur + 1e-9; _t += std::max(0.05, cfg_.resolution * 2.0)) {
+                    const Vec3f _p = temp_exp_traj.getPos(_t);
+                    Vec3f _near;
+                    if (map_ptr_->getNearestCellIs(rog_map::GridType::OCCUPIED, _p, _near, 0.6)) {
+                        _n_occ++;
+                        _min_occ = std::min(_min_occ, (_near - _p).norm());
+                    }
+                    Vec3f _near_inf;
+                    if (map_ptr_->getNearestInfCellIs(rog_map::GridType::OCCUPIED, _p, _near_inf, 0.6)) {
+                        _n_inf++;
+                        _min_inf = std::min(_min_inf, (_near_inf - _p).norm());
+                    }
+                }
+                std::cout << " -- [SUPER] AUDIT sim=" << _now << " dur=" << _dur
+                          << " n_occ=" << _n_occ << " n_inf=" << _n_inf
+                          << " min_occ=" << (_min_occ > 1e8 ? -1.0 : _min_occ)
+                          << " min_inf=" << (_min_inf > 1e8 ? -1.0 : _min_inf) << std::endl;
+            }
+        }
+
         return SUCCESS;
     }
 

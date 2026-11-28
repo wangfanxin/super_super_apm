@@ -34,6 +34,10 @@ super_planner:
   # Phase 1 round14: Nav2 CheckIfNewPathNeeded-style guide reuse (A/B switch)
   guide_cache_en: true
   handover_policy: defer   # owner-approved policy: defer (old) | splice (immediate handover from old reference)
+  perception_slow_vel: 0.0   # WHTF-PERCEPTION-SLOW (>0: cap max_vel for plans whose guide crosses unobserved cells)
+  debug_audit_period_s: 1.0  # WHTF-DEBUG-AUDIT (0=off; 1=print map-vs-committed audit every 1 s)
+  traj_clearance_check_mode: 1   # WHTF-TRAJ-CLEARANCE: 0=off, 1=log-only, 2=reject plans inside the inflated map
+  traj_clearance_dt: 0.05
   guide_cache_max_age: 1.0
   backup_traj_en: false   # 两轨迹：任意时刻可刹停
   detailed_log_en: false
@@ -41,7 +45,7 @@ super_planner:
   use_fov_cut: false
   print_log: false   # [改] 调参期打开，验收时关掉
   visual_process: false
-  frontend_in_known_free: true
+  frontend_in_known_free: false
   goal_yaw_en: false            # [改] 航点不给 yaw，让它按速度方向
   # ★ goal_vel_en: false ★ —— 开过一次，实测更差，退回 ★
   #   上游开关（super_planner.cpp:727-729）：目标在 planning_horizon/2 以外时，把轨迹终点的速度设成
@@ -260,8 +264,8 @@ rog_map:
                       #   = ceil(robot_r/resolution) = 4 个体素 = 0.2 m）与走廊半径也是 0.2 m。
                       #   上游 static_dense/forest_15m 是 3（0.3 m），click_smooth 是 2；
                       #   第 79/80 轮曾用 0（那时格子 0.8 m，0.3 m 膨胀会把通道挤没）。
-  unk_inflation_en: true
-  unk_inflation_step: 1
+  unk_inflation_en: false
+  unk_inflation_step: 0
   map_size: [ 24, 24, 6 ]
   fix_map_origin: [ 0, 0, 2.0 ]
   frontier_extraction_en: false
@@ -323,5 +327,3 @@ rog_map:
 # L frame: origin on the pad, z up.  Printed map window comes out as
 #   ground -0.65 / ceil 3.15  (see the arithmetic above -- NOT the written values).
 # RViz demo variant: scripts/make_super_viz_config.sh
-  traj_clearance_check_mode: 1   # WHTF-TRAJ-CLEARANCE: 0=off, 1=log-only, 2=reject plans inside the inflated map
-  traj_clearance_dt: 0.05

@@ -79,6 +79,10 @@ namespace super_planner {
         /// WHTF-PERCEPTION-SLOW (2026-11-29): if >0, a guide that crosses UNKNOWN space is optimised with this
         /// max velocity cap (m/s) instead of the normal max_vel, to buy perception time.
         double perception_slow_vel;
+        /// WHTF-DEBUG-AUDIT (2026-11-29): every N seconds (0=off) sample the committed trajectory against the
+        /// prob/inf maps and print how close the nearest OCCUPIED cell is.  Used to answer whether a trajectory
+        /// that ended up inside a trunk was planned "in a map that lacked it" or "against a map that had it".
+        double debug_audit_period_s;
         double perception_unknown_ratio;
         double traj_clearance_dt;
         /// WHTF-PVA-TAIL (patch 15): length (m) of a straight run-out appended past a PVA goal along the
@@ -155,6 +159,7 @@ namespace super_planner {
             loader.LoadParam("super_planner/receding_dis", receding_dis, 5.0);
             loader.LoadParam("super_planner/traj_clearance_check_mode", traj_clearance_check_mode, 0);
             loader.LoadParam("super_planner/perception_slow_vel", perception_slow_vel, 0.0);
+            loader.LoadParam("super_planner/debug_audit_period_s", debug_audit_period_s, 0.0);
             loader.LoadParam("super_planner/perception_unknown_ratio", perception_unknown_ratio, 0.15);
             loader.LoadParam("super_planner/traj_clearance_dt", traj_clearance_dt, 0.05);
             loader.LoadParam("super_planner/pva_tail_len", pva_tail_len, 0.0);
