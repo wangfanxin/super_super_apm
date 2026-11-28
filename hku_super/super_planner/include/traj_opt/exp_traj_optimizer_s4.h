@@ -52,6 +52,12 @@ namespace traj_opt {
 
 
     class ExpTrajOpt {
+    public:
+        /// WHTF-PERCEPTION-SLOW (2026-11-29): a plan whose guide crosses not-yet-observed space is optimised at a
+        /// lower speed cap so the LiDAR gets time to see (and the next re-plan can route around) it.
+        void SetMaxVel(const double v) { cfg_.max_vel = v; }
+        double GetMaxVel() const { return cfg_.max_vel; }
+    private:
         traj_opt::Config cfg_;
         std::ofstream failed_traj_log;
         std::ofstream penalty_log;

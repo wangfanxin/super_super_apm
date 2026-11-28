@@ -1149,6 +1149,44 @@ namespace super_planner {
             pos_fina_state.col(0) = gi_.goal_p;
         }
 
+        /// WHTF-PERCEPTION-SLOW (2026-11-29): the grazing-pillar analysis (§146) showed the committed trajectory
+        /// can cross a trunk that the map has NOT YET observed (occluded until ~2 s before the crossing).  When
+        /// the guide crosses not-yet-observed cells, optimise THIS plan at a lower speed cap so the LiDAR gets
+        /// time to see the obstacle and the next re-plan can route around it.  Only the plans that need it are
+        /// slowed (the cap is per-plan, reset to the configured max_vel otherwise).
+        double plan_max_vel = cfg_.exp_traj_cfg.max_vel;
+        if (cfg_.perception_slow_vel > 0.0 && !guide_path.empty()) {
+            int n_unk = 0, n_tot = 0;
+            double _len = 0.0;
+            Vec3f _prev = guide_path.front();
+            for (const auto &_p : guide_path) {
+                _len += (_p - _prev).norm();
+                _prev = _p;
+                if (_len < 1.0) { continue; }          // ignore the start region
+                n_tot++;
+                const auto _gt = map_ptr_->getGridType(_p);
+                if (_gt == rog_map::GridType::UNKNOWN || _gt == rog_map::GridType::FRONTIER
+                        || _gt == rog_map::GridType::OUT_OF_MAP) {
+                    n_unk++;
+                }
+            }
+            if (n_tot > 0 && static_cast<double>(n_unk) / static_cast<double>(n_tot)
+                    > cfg_.perception_unknown_ratio) {
+                plan_max_vel = std::min(cfg_.exp_traj_cfg.max_vel, cfg_.perception_slow_vel);
+                std::cout << " -- [SUPER] PERCEPTION-SLOW: " << n_unk << "/" << n_tot
+                          << " guide samples are unobserved -> max_vel " << plan_max_vel
+                          << " (normal " << cfg_.exp_traj_cfg.max_vel << ")" << std::endl;
+                const double _vnorm = pos_fina_state.col(1).norm();
+                if (_vnorm > plan_max_vel && _vnorm > 1e-6) {
+                    pos_fina_state.col(1) *= plan_max_vel / _vnorm;
+                }
+            }
+        }
+        exp_traj_opt_->SetMaxVel(plan_max_vel);
+        /// the guide time stamps were allocated with the configured max_vel; keep them as the initial guess (the
+        /// optimiser enforces the per-plan bound itself).
+
+
         // optimize and update exp traj
         bool temp_ret;
         Trajectory out_traj;

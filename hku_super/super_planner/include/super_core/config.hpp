@@ -76,6 +76,10 @@ namespace super_planner {
         /// whole path), so plans that graze the inflation shell are rejected / logged here.
         /// 0 = off, 1 = log only, 2 = reject the plan (keep the old committed trajectory).
         int traj_clearance_check_mode;
+        /// WHTF-PERCEPTION-SLOW (2026-11-29): if >0, a guide that crosses UNKNOWN space is optimised with this
+        /// max velocity cap (m/s) instead of the normal max_vel, to buy perception time.
+        double perception_slow_vel;
+        double perception_unknown_ratio;
         double traj_clearance_dt;
         /// WHTF-PVA-TAIL (patch 15): length (m) of a straight run-out appended past a PVA goal along the
         /// goal's terminal velocity, so the trajectory does not END on the corner.  0 = historical behaviour.
@@ -150,6 +154,8 @@ namespace super_planner {
             loader.LoadParam("super_planner/planning_horizon", planning_horizon, 10.0);
             loader.LoadParam("super_planner/receding_dis", receding_dis, 5.0);
             loader.LoadParam("super_planner/traj_clearance_check_mode", traj_clearance_check_mode, 0);
+            loader.LoadParam("super_planner/perception_slow_vel", perception_slow_vel, 0.0);
+            loader.LoadParam("super_planner/perception_unknown_ratio", perception_unknown_ratio, 0.15);
             loader.LoadParam("super_planner/traj_clearance_dt", traj_clearance_dt, 0.05);
             loader.LoadParam("super_planner/pva_tail_len", pva_tail_len, 0.0);
             loader.LoadParam("super_planner/keep_old_goal_guide", keep_old_goal_guide, false);

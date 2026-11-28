@@ -3485,3 +3485,26 @@ IIR 平滑），并把**发布参考点的前进速率**限制为 `v_lim*dt`（�
   若经过则**只对该段降速**（例如 max_vel 0.8–1.0）以获得观测时间，等看清后再恢复 1.35；
   0 飞行门禁：用历史 run 的 committed 轨迹 + 离线地图无法验证 unknown，需要 1 趟诊断飞行采集 fallback/unknown 计数。
 - 保留：最佳 180d/188a（Q2 PASS），近完美 192a/192b；193/194 实验入 `_invalid`/记录。
+
+## 148. round 65：感知感知限速（PERCEPTION-SLOW）——触发条件不成立（2026-11-29）
+
+### 148.1 实现
+`perception_slow_vel`（默认 0，`_pslow` 配置 0.95）+ `perception_unknown_ratio`：
+每个 plan 采样 guide（跳过起点 1 m），统计 `getGridType()==UNKNOWN/FRONTIER/OUT_OF_MAP` 比例；
+超过阈值则对本 plan 用 `exp_traj_opt_->SetMaxVel(0.95)` 降速（并缩放到点终端速度），其余 plan 保持 1.35。
+另修复了配置文件缩进错误（195a/b 因 yaml parse 崩溃：`what(): yaml-cpp: error line 328`，已修 + 全量 YAML 校验）。
+
+### 148.2 结果
+| 趟 | 有效性 | 15 行 | W4 | Q2 | PERCEPTION-SLOW 触发 |
+|---|---|---|---|---|---|
+| 196a | H6 失效（2824 ms、真值飞 199 m） | 无效 | −0.062 | −0.162 | 0 |
+| **196b** | valid | 13/14（W4） | **−0.028 CONTACT** | −0.128 | **0** |
+- **触发次数 0**：说明在擦线柱处，planner 地图判的是 **KNOWN_FREE 而不是 UNKNOWN**——雷达射线从柱旁穿过，
+  把这些格子的"miss"当成了自由空间更新（free-carving），所以"未知区"启发式根本抓不到该问题。
+- 结论：**PERCEPTION-SLOW 的检测前提不成立**；下一步若要修必须动**地图更新本身**
+  （例如：free 更新需要多帧一致、按射线角度/柱宽膨胀命中点、或对低置信 free 保持保守），属于深改；
+  或接受确定性 W4 风险、转向稳定复现与速度阶梯。
+
+### 148.3 当前状态
+- 最佳：180d/188a（Q2 PASS）；近完美 192a/192b（15 行仅 W4/Q2）。
+- 196a 无效入 `_invalid`；196b 为"感知限速未触发"的证据保留。

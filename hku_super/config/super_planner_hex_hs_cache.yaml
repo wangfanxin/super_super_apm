@@ -323,5 +323,6 @@ rog_map:
 # L frame: origin on the pad, z up.  Printed map window comes out as
 #   ground -0.65 / ceil 3.15  (see the arithmetic above -- NOT the written values).
 # RViz demo variant: scripts/make_super_viz_config.sh
+  perception_slow_vel: 0.0   # WHTF-PERCEPTION-SLOW: >0 -> cap max_vel when guide crosses unobserved cells
   traj_clearance_check_mode: 0   # WHTF-TRAJ-CLEARANCE: 0=off, 1=log-only, 2=reject plans inside the inflated map
   traj_clearance_dt: 0.05
