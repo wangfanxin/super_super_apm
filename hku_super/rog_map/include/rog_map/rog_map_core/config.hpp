@@ -184,6 +184,11 @@ namespace rog_map {
             }
             loader.LoadParam(name_space + "/raycasting/unk_thresh", unk_thresh, 0.70);
             loader.LoadParam(name_space + "/raycasting/p_hit", p_hit, 0.70f);
+            /// WHTF-HIT-DILATION (2026-11-29): dilate every hit by N cells horizontally and +-1 vertically
+            /// before it enters the occupancy cache.  Thin trunk faces are observed by only a few rays; without
+            /// dilation the free-carving update can leave a 1-2 cell KNOWN_FREE channel beside the trunk, and
+            /// the corridor/A* then routes through it (the "grazing pillar" contact, §146).
+            loader.LoadParam(name_space + "/raycasting/hit_dilation_cells", hit_dilation_cells, 0);
             loader.LoadParam(name_space + "/raycasting/p_miss", p_miss, 0.70f);
             loader.LoadParam(name_space + "/raycasting/p_min", p_min, 0.12f);
             loader.LoadParam(name_space + "/raycasting/p_max", p_max, 0.97f);
@@ -331,6 +336,7 @@ namespace rog_map {
         double sqr_raycast_range_min{}, sqr_raycast_range_max{};
         int point_filt_num{}, batch_update_size{};
         float p_hit{}, p_miss{}, p_min{}, p_max{}, p_occ{}, p_free{};
+        int hit_dilation_cells{0};
         float l_hit{}, l_miss{}, l_min{}, l_max{}, l_occ{}, l_free{};
 
         /* for unknown inflation */

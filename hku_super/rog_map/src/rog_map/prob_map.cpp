@@ -282,6 +282,24 @@ void ProbMap::updateOccPointCloud(const PointCloud& input_cloud) {
             for (int j = 0; j < occ_hit_num; j++) {
                 insertUpdateCandidate(pt_id_g, true);
             }
+            /// WHTF-HIT-DILATION: thicken each hit so a 1-2 cell KNOWN_FREE channel cannot survive beside a
+            /// trunk that is observed only by a handful of rays.
+            if (cfg_.hit_dilation_cells > 0) {
+                const int d = cfg_.hit_dilation_cells;
+                for (int dx = -d; dx <= d; dx++) {
+                    for (int dy = -d; dy <= d; dy++) {
+                        for (int dz = -1; dz <= 1; dz++) {
+                            if (dx == 0 && dy == 0 && dz == 0) { continue; }
+                            Vec3i id_n = pt_id_g + Vec3i(dx, dy, dz);
+                            if (insideLocalMap(id_n)) {
+                                for (int j = 0; j < occ_hit_num; j++) {
+                                    insertUpdateCandidate(id_n, true);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             localmap_max = localmap_max.cwiseMax(p);
             localmap_min = localmap_min.cwiseMin(p);
         }
