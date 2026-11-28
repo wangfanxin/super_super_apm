@@ -461,6 +461,10 @@ def main() -> int:
                          "这是物理上可实现的实现方式：SUPER 每 100 ms 从实测状态重规划，"
                          "纯时间重定时不可行；这里用位置指令的进给速率上限实现同样的速度上限。")
     ap.add_argument("--curv-min-speed", type=float, default=0.40)
+    ap.add_argument("--curv-kappa-min", type=float, default=0.80,
+                    help="死区：只有平滑曲率 kappa >= 该值才启用曲率限速（直道 pass-through，避免全时段位置滞后）")
+    ap.add_argument("--curv-straight-allow", type=float, default=1.05,
+                    help="直道放行系数：v_lim >= 该值 * v_ref 时不限速")
     ap.add_argument("--curv-kappa-clip", type=float, default=3.0)
     ap.add_argument("--curv-max-lag-m", type=float, default=0.8,
                     help="参考点落后实测位置的上限（m），超过则放弃限速、重新对齐（防止被限速拖死在角点）")
@@ -1522,48 +1526,55 @@ def main() -> int:
                 _amax = float(args.curv_accel_max)
                 _vlim = float(np.sqrt(_amax / max(_kf, 1e-4))) if _kf > 1e-3 else _sp
                 _vlim = float(min(_sp, max(_vlim, float(getattr(args, "curv_min_speed", 0.4) or 0.4))))
-                _dt_g = max(1e-4, now - state["last_pub_t"]) if state.get("last_pub_t") is not None \
-                    else 1.0 / max(1.0, args.cmd_rate)
-                _p_ref = np.asarray(ref[0], float).reshape(3)
-                _p_pub = state.get("curv_pub")
-                if _p_pub is None:
-                    state["curv_pub"] = np.array(_p_ref, float).copy(); _p_pub = state["curv_pub"]
+                _kmin = float(getattr(args, "curv_kappa_min", 0.80) or 0.80)
+                _straight = float(getattr(args, "curv_straight_allow", 1.05) or 1.05)
+                _engaged = (_kf >= _kmin) and (_vlim < _sp * _straight)
+                if not _engaged:
+                    # straight / below the dead-band: pass the reference through untouched (no lag)
+                    state["curv_pub"] = np.array(ref[0], float).reshape(3).copy()
                 else:
-                    _step = _p_ref - _p_pub
-                    _ds = float(np.linalg.norm(_step[:2]))
-                    if _ds > 1e-6:
-                        _allow = min(_ds, _vlim * _dt_g)
-                        _p_pub = _p_pub + _step * (_allow / _ds)
-                    state["curv_pub"] = _p_pub
-                    # the vehicle itself must stay within --curv-max-lag-m of the published point; if the
-                    # lag explodes (a corner the plan keeps accelerating through), SNAP forward and log it.
-                    _pl = state.get("p_l")
-                    if _pl is not None and float(np.linalg.norm((_p_ref - _p_pub)[:2])) > float(args.curv_max_lag_m):
-                        state["curv_pub"] = _p_ref.copy()
-                        state["curv_snap_n"] = int(state.get("curv_snap_n", 0)) + 1
-                        if int(getattr(args, "curv_log", 0)):
-                            print("CURVGOV-SNAP: lag cap %.2f m hit, re-align at kappa=%.2f v_ref=%.2f"
-                                  % (float(args.curv_max_lag_m), _kf, _sp), flush=True)
-                    _p_pub = state["curv_pub"]
-                if _p_pub is None:                     # defensive: never let the governor publish None
-                    _p_pub = np.array(_p_ref, float).copy(); state["curv_pub"] = _p_pub
-                state["curv_vlim"] = _vlim
-                state["curv_n"] = int(state.get("curv_n", 0)) + 1
-                if int(getattr(args, "curv_log", 0)) and state["curv_n"] % 50 == 0:
-                    print("CURVGOV n=%d kappa=%.2f v_ref=%.2f v_lim=%.2f lag=%.2f snap=%d"
-                          % (state["curv_n"], _kf, _sp, _vlim,
-                             float(np.linalg.norm((_p_ref - _p_pub)[:2])),
-                             int(state.get("curv_snap_n", 0))), flush=True)
-                # publish the RATE-LIMITED point, with the velocity/acceleration consistent with the rate
-                _frac = 1.0
-                if float(np.linalg.norm((_p_ref - _p_pub)[:2])) > 1e-9 and _sp > 1e-6:
-                    _frac = min(1.0, float(np.linalg.norm((_p_ref - _p_pub)[:2])) /
-                                max(_vlim * _dt_g, 1e-9))
-                s = cmd_stream.CmdSample(
-                    np.array([_p_pub[0], _p_pub[1], _p_pub[2]]),
-                    np.asarray(s.v, float) * _frac,
-                    np.asarray(s.a, float) * _frac * _frac,
-                    s.yaw, s.yaw_dot, s.trajectory_id, s.trajectory_flag)
+                    _dt_g = max(1e-4, now - state["last_pub_t"]) if state.get("last_pub_t") is not None \
+                        else 1.0 / max(1.0, args.cmd_rate)
+                    _p_ref = np.asarray(ref[0], float).reshape(3)
+                    _p_pub = state.get("curv_pub")
+                    if _p_pub is None:
+                        state["curv_pub"] = np.array(_p_ref, float).copy(); _p_pub = state["curv_pub"]
+                    else:
+                        _step = _p_ref - _p_pub
+                        _ds = float(np.linalg.norm(_step[:2]))
+                        if _ds > 1e-6:
+                            _allow = min(_ds, _vlim * _dt_g)
+                            _p_pub = _p_pub + _step * (_allow / _ds)
+                        state["curv_pub"] = _p_pub
+                        # the vehicle itself must stay within --curv-max-lag-m of the published point; if the
+                        # lag explodes (a corner the plan keeps accelerating through), SNAP forward and log it.
+                        _pl = state.get("p_l")
+                        if _pl is not None and float(np.linalg.norm((_p_ref - _p_pub)[:2])) > float(args.curv_max_lag_m):
+                            state["curv_pub"] = _p_ref.copy()
+                            state["curv_snap_n"] = int(state.get("curv_snap_n", 0)) + 1
+                            if int(getattr(args, "curv_log", 0)):
+                                print("CURVGOV-SNAP: lag cap %.2f m hit, re-align at kappa=%.2f v_ref=%.2f"
+                                      % (float(args.curv_max_lag_m), _kf, _sp), flush=True)
+                        _p_pub = state["curv_pub"]
+                    if _p_pub is None:                     # defensive: never let the governor publish None
+                        _p_pub = np.array(_p_ref, float).copy(); state["curv_pub"] = _p_pub
+                    state["curv_vlim"] = _vlim
+                    state["curv_n"] = int(state.get("curv_n", 0)) + 1
+                    if int(getattr(args, "curv_log", 0)) and state["curv_n"] % 50 == 0:
+                        print("CURVGOV n=%d kappa=%.2f v_ref=%.2f v_lim=%.2f lag=%.2f snap=%d"
+                              % (state["curv_n"], _kf, _sp, _vlim,
+                                 float(np.linalg.norm((_p_ref - _p_pub)[:2])),
+                                 int(state.get("curv_snap_n", 0))), flush=True)
+                    # publish the RATE-LIMITED point, with the velocity/acceleration consistent with the rate
+                    _frac = 1.0
+                    if float(np.linalg.norm((_p_ref - _p_pub)[:2])) > 1e-9 and _sp > 1e-6:
+                        _frac = min(1.0, float(np.linalg.norm((_p_ref - _p_pub)[:2])) /
+                                    max(_vlim * _dt_g, 1e-9))
+                    s = cmd_stream.CmdSample(
+                        np.array([_p_pub[0], _p_pub[1], _p_pub[2]]),
+                        np.asarray(s.v, float) * _frac,
+                        np.asarray(s.a, float) * _frac * _frac,
+                        s.yaw, s.yaw_dot, s.trajectory_id, s.trajectory_flag)
             except Exception as _e_curv:                 # noqa: BLE001
                 if int(getattr(args, "curv_log", 0)):
                     import traceback as _tb_curv
