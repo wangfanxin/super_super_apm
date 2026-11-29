@@ -47,8 +47,8 @@ plan box 100 Hz → /plan/cmd（quadrotor_msgs/PositionCommand，L，PVA）
 - 桥的硬门限：
   - `--nav-gate-mps/--nav-gate-dps`：外导航"物理可达"校验（默认 5 m/s；速度阶梯时需同步提高，
     否则 8 m/s 的合法帧会被拒 → supervisor 误报 `ESTIMATOR IS DIVERGING`）；
-  - `--nav-hz`（默认 48）、`--nav-max-age-s`、`--nav-min-quality`；
-  - `--wire-hz`（默认 50）、`--setpoint-log/--wire-log/--nav-log`。
+  - `--nav-hz`（2026-11-29 起默认 **100**；`NAV_HZ=48` 可回滚）、`--nav-max-age-s`、`--nav-min-quality`；
+  - `--wire-hz`（2026-11-29 起默认 **100**；`WIRE_HZ=50` 可回滚）、`--setpoint-log/--wire-log/--nav-log`。
 - supervisor 守卫：geofence、高度上下限、规划静默 3 s、nav 频率 floor（默认 30 Hz）、
   nav 拒绝率（`--nav-skip-max-per-s`，默认 10/s）、EKF 发散（桥外导航拒绝）、真值/FCU 位置一致性、
   LIO 断流（`--nav-floor-hz` 与 `nav_age`）。

@@ -30,3 +30,4 @@ harness/sim/scan_mode/
 # terrain/S36E149.DAT (an empty SRTM tile placeholder for home -35.36,149.16).  Nothing reads it;
 # the flight-path SITL runs with CWD = the sortie directory, so its terrain/ lands there.
 /terrain/
+_scratch/
