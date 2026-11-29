@@ -58,6 +58,10 @@ class World:
     pad: dict | None = None
     pillars: np.ndarray = field(default_factory=lambda: np.zeros((0, 5)))
     boxes: np.ndarray = field(default_factory=lambda: np.zeros((0, 5)))
+    # WHTF-M1 (2026-11-29): yawed square sections (owner: "每根柱子都不太一样" to break the 90-degree
+    # symmetry of the frozen map).  Rows are (x, y, half_side, yaw_rad, z0, z1).  A world without this
+    # field is bit-for-bit the old world: empty array, no extra pass.
+    obbs: np.ndarray = field(default_factory=lambda: np.zeros((0, 6)))
     z_split: float | None = None
     raw_pillars: np.ndarray = field(default_factory=lambda: np.zeros((0, 5)))
     trunks: np.ndarray = field(default_factory=lambda: np.zeros((0, 6)))
@@ -106,9 +110,18 @@ class World:
         geo = d.get("pillar_geometry") or {}
         z_split = geo.get("z_split")
         z_split = None if z_split is None else float(z_split)
-        cyl, box, trunks = [], [], []
-        for (x, y, r, z0, z1) in arr:
+        cyl, box, trunks, obbs = [], [], [], []
+        for idx, (x, y, r, z0, z1) in enumerate(arr):
             h = float(geo.get("box_half_side_m", r)) if z_split is not None else 0.0
+            yaw_deg = pl[idx].get("yaw_deg") if idx < len(pl) else None
+            has_yaw = (yaw_deg is not None) and (z_split is not None) and (z0 < z_split) and (h > 0.0)
+            if has_yaw:
+                # the square section is an oriented box; the upper cylinder keeps its own primitive
+                obbs.append((x, y, h, math.radians(float(yaw_deg)), z0, min(z1, z_split)))
+                if z1 > z_split:
+                    trunks.append((x, y, r, 0.0, max(z0, z_split), z1))
+                    cyl.append((x, y, r, max(z0, z_split), z1))
+                continue
             has_box = (z_split is not None) and (z0 < z_split) and (h > 0.0)
             trunks.append((x, y, r, (h if has_box else 0.0), z0, z1))
             if not has_box:
@@ -124,7 +137,8 @@ class World:
                      pillars=(np.array(cyl, dtype=float) if cyl else np.zeros((0, 5))),
                      boxes=(np.array(box, dtype=float) if box else np.zeros((0, 5))),
                      z_split=z_split, raw_pillars=arr,
-                     trunks=(np.array(trunks, dtype=float) if trunks else np.zeros((0, 6))))
+                     trunks=(np.array(trunks, dtype=float) if trunks else np.zeros((0, 6))),
+                     obbs=(np.array(obbs, dtype=float) if obbs else np.zeros((0, 6))))
 
     def bounds(self):
         if self.walls:
@@ -418,6 +432,8 @@ def cast(origin: np.ndarray, R: np.ndarray, rays: np.ndarray, world: World, *,
         best_t = _cast_trunks_flat(o, d, world.trunks, world.z_split, best_t)
     else:
         best_t = _cast_trunks(o, d, world.trunks, world.z_split, best_t, prune)
+    if len(getattr(world, "obbs", ())) > 0:                 # M1: yawed square sections
+        best_t = _cast_obbs(o, d, world.obbs, best_t)
 
     good = np.isfinite(best_t) & (best_t >= rmin) & (best_t <= rmax)
     t = best_t[good].astype(np.float64)
@@ -869,6 +885,43 @@ def _cast_boxes(o, d, boxes, best_t):
     return best_t
 
 
+def _cast_obbs(o, d, obbs, best_t):
+    """Yawed square sections (M1 feature worlds): ray vs an oriented box.
+
+    Same slab maths as _cast_boxes, but the ray is first rotated into the box frame by -yaw around z.
+    One box at a time, vectorised over rays -- 522 boxes x 10k rays is ~30-50 ms single-threaded on this
+    box, which is why the flight path uses cast_parallel() (4 threads) and the offline benchmark gates the
+    result before any world with obbs is flown.
+    """
+    if len(obbs) == 0:
+        return best_t
+    n = len(d)
+    for cx, cy, h, yaw, z0, z1 in obbs:
+        c, sn = math.cos(float(yaw)), math.sin(float(yaw))
+        ox, oy = o[:, 0] - cx, o[:, 1] - cy
+        dx, dy = d[:, 0], d[:, 1]
+        lox, loy = c * ox + sn * oy, -sn * ox + c * oy
+        ldx, ldy = c * dx + sn * dy, -sn * dx + c * dy
+        tlo = np.full(n, -np.inf)
+        thi = np.full(n, np.inf)
+        for oo, dd, lo, hi in ((lox, ldx, -h, h), (loy, ldy, -h, h), (o[:, 2], d[:, 2], z0, z1)):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                ta = (lo - oo) / dd
+                tb = (hi - oo) / dd
+            a_lo = np.minimum(ta, tb)
+            a_hi = np.maximum(ta, tb)
+            par = np.abs(dd) < 1e-12
+            inside = (oo >= lo) & (oo <= hi)
+            a_lo = np.where(par, np.where(inside, -np.inf, np.inf), a_lo)
+            a_hi = np.where(par, np.where(inside, np.inf, -np.inf), a_hi)
+            tlo = np.maximum(tlo, a_lo)
+            thi = np.minimum(thi, a_hi)
+        ok = (thi >= tlo) & (thi > 0)
+        t = np.where(tlo > 0, tlo, thi)
+        best_t = np.where(ok & (t > 0) & (t < best_t), t, best_t)
+    return best_t
+
+
 def cast_full(origin: np.ndarray, R: np.ndarray, rays: np.ndarray, world: World, *,
               rmin: float = 0.10, rmax: float = 40.0) -> tuple[np.ndarray, np.ndarray]:
     """Reference implementation: every ray tested against every pillar, no culling.
@@ -909,6 +962,8 @@ def cast_full(origin: np.ndarray, R: np.ndarray, rays: np.ndarray, world: World,
         best_t = np.where(ok & (t < best_t), t, best_t)
     if len(world.boxes):
         best_t = _cast_boxes(o, d, world.boxes, best_t)
+    if len(getattr(world, "obbs", ())) > 0:
+        best_t = _cast_obbs(o, d, world.obbs, best_t)
     good = np.isfinite(best_t) & (best_t >= rmin) & (best_t <= rmax)
     t = best_t[good]
     return o[good] + t[:, None] * d[good], t
@@ -979,6 +1034,31 @@ def brute_force(origin: np.ndarray, R: np.ndarray, rays: np.ndarray, world: Worl
             for axis, (lo, hi) in ((0, (cx - h, cx + h)), (1, (cy - h, cy + h)), (2, (z0, z1))):
                 dd = d[axis]
                 oo = origin_i[axis]
+                if abs(dd) < 1e-12:
+                    if not (lo <= oo <= hi):
+                        t_lo, t_hi = math.inf, -math.inf
+                        break
+                    continue
+                ta = (lo - oo) / dd
+                tb = (hi - oo) / dd
+                t_lo = max(t_lo, min(ta, tb))
+                t_hi = min(t_hi, max(ta, tb))
+                if t_hi < t_lo:
+                    break
+            if t_hi < t_lo or t_hi <= 0:
+                continue
+            t = t_lo if t_lo > 0 else t_hi
+            if 0 < t < best:
+                best = t
+        for cx, cy, h, yaw, z0, z1 in getattr(world, "obbs", ()):
+            # M1 reference: rotate the ray into the box frame, then the same hand-written slab test
+            c, sn = math.cos(float(yaw)), math.sin(float(yaw))
+            ox, oy = origin_i[0] - cx, origin_i[1] - cy
+            lo_x, lo_y = c * ox + sn * oy, -sn * ox + c * oy
+            ld_x, ld_y = c * d[0] + sn * d[1], -sn * d[0] + c * d[1]
+            t_lo, t_hi = -math.inf, math.inf
+            for oo, dd, lo, hi in ((lo_x, ld_x, -h, h), (lo_y, ld_y, -h, h),
+                                   (origin_i[2], d[2], z0, z1)):
                 if abs(dd) < 1e-12:
                     if not (lo <= oo <= hi):
                         t_lo, t_hi = math.inf, -math.inf
