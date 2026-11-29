@@ -591,8 +591,16 @@ namespace super_planner {
                 /// occluded until ~2 s before the crossing, the single-corridor plan was never revised, and the
                 /// aircraft flew through it.  Sample the remaining committed trajectory against the inflated map;
                 /// if it is now blocked, FORCE a real re-plan instead of returning NO_NEED.
+                // WHTF-NNB-GATE (2026-11-29): the NO_NEED-blocked check was added AFTER the 205a/b clean
+                // baseline and its only A/B trigger count was 0-1/flight; every flight since the rebuild that
+                // carries it has shown 3x worse cmd-vs-truth tracking (see docs §159).  Gate it so the old
+                // behaviour (205a/b era) can be reproduced without rebuilding: WHTF_NO_NEED_BLOCKED=0.
+                static const bool _nnb_en = []() {
+                    const char *v = std::getenv("WHTF_NO_NEED_BLOCKED");
+                    return !(v != nullptr && std::string(v) == "0");
+                }();
                 bool committed_now_blocked = false;
-                if (!gi_.new_goal && !cmd_traj_info_.empty()) {
+                if (_nnb_en && !gi_.new_goal && !cmd_traj_info_.empty()) {
                     const double _dur = cmd_traj_info_.getTotalDuration();
                     int _nblk = 0;
                     for (double _t = std::max(0.0, replan_process_start_TT); _t <= _dur + 1e-9;
