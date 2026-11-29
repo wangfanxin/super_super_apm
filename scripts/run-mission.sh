@@ -988,6 +988,11 @@ fi
         $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-odom.py" --topic /lio/robo/odom --csv "$OUT/lio.csv" \
             --seconds 0 > "$OUT/rec.log" 2>&1 &
         REC_PID=$!
+        # round 51: record the other two Super-LIO odometry outputs (30 ms time-offset study)
+        $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-odom.py" --topic /lio/odom --csv "$OUT/lio10.csv" \
+            --seconds 0 > "$OUT/rec10.log" 2>&1 &
+        $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-odom.py" --topic /lio/imu/odom --csv "$OUT/lioimu.csv" \
+            --seconds 0 > "$OUT/recimu.log" 2>&1 &
     fi
 else
 python3 "$SIM/src/truth_rx.py" --ros --moving --duration 0 --port $TAP --fanout $FAN \
@@ -1072,6 +1077,11 @@ if [ "$TRUTH_SRC" != "simstate" ] && [ "${BAG:-0}" != "1" ]; then
     $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-odom.py" --topic /lio/robo/odom --csv "$OUT/lio.csv" \
         --seconds 0 > "$OUT/rec.log" 2>&1 &
     REC_PID=$!
+    # round 51: also record the other two Super-LIO odometry outputs for the 30 ms time-offset study
+    $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-odom.py" --topic /lio/odom --csv "$OUT/lio10.csv" \
+        --seconds 0 > "$OUT/rec10.log" 2>&1 &
+    $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-odom.py" --topic /lio/imu/odom --csv "$OUT/lioimu.csv" \
+        --seconds 0 > "$OUT/recimu.log" 2>&1 &
 fi
 # The LIO's own registered map is recorded next to the odometry, so a flight's clearance number can be
 # checked against the map the trajectory was built from rather than taken on trust.
