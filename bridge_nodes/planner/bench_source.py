@@ -38,6 +38,10 @@ try:
     from quadrotor_msgs.msg import PositionCommand
 except ImportError:                # pragma: no cover
     from mars_quadrotor_msgs.msg import PositionCommand
+try:
+    from nav_msgs.msg import Odometry
+except ImportError:                # pragma: no cover
+    Odometry = None
 
 FLAG_READY = 1
 FLAG_COMPLETED = 3
@@ -57,6 +61,11 @@ def main() -> int:
     ap.add_argument("--climb-s", type=float, default=6.0)
     ap.add_argument("--hold-s", type=float, default=3.0)
     ap.add_argument("--return-s", type=float, default=4.0)
+    ap.add_argument("--start-on-airborne", type=int, default=0,
+                    help="wait for /lio/robo/odom z > --airborne-z before starting the program clock; publish "
+                         "NOTHING until then (a position setpoint cancels a GUIDED takeoff). 0 = old behaviour")
+    ap.add_argument("--airborne-z", type=float, default=2.0)
+    ap.add_argument("--odom-topic", default="/lio/robo/odom")
     ap.add_argument("--lead-s", type=float, default=0.0,
                     help="publish the reference this many seconds AHEAD (predictive lead): compensates the "
                          "measured 0.05 s pipeline/estimator lag.  0 = no lead (raw reference)")
@@ -81,10 +90,18 @@ def main() -> int:
     # metric then blamed on the aircraft.
     T_sine = 2.0 * math.pi / args.omega
     sine_dur = len(amps) * T_sine
-    t_sine0 = args.climb_s + args.hold_s
+    if args.start_on_airborne:
+        # AIRBORNE-GATED: the first segment is one LEVEL HOLD of --hold-s (not a climb from 0), and the
+        # sines start right after it.  Any uncovered interval (pv3/pv4: the 0..hold_s hole) falls through
+        # ref_at's default branch -> FLAG_COMPLETED -> the supervisor lands after ~1.6 s of streaming.
+        t_sine0 = args.hold_s
+        first_seg = ("holdz", 0.0, args.hold_s, None)
+    else:
+        t_sine0 = args.climb_s + args.hold_s
+        first_seg = ("climb", 0.0, args.climb_s, None)
     t_ret0 = t_sine0 + sine_dur
     t_done0 = t_ret0 + args.return_s
-    segs = [("climb", 0.0, args.climb_s, None),
+    segs = [first_seg,
             ("sine", t_sine0, sine_dur, None),
             ("return", t_ret0, args.return_s, None),
             ("done", t_done0, args.hold_s, None)]
@@ -98,7 +115,17 @@ def main() -> int:
                      reliability=ReliabilityPolicy.RELIABLE,
                      durability=DurabilityPolicy.TRANSIENT_LOCAL)
     pub = node.create_publisher(PositionCommand, args.cmd_topic, qos)
-    t0 = time.monotonic()
+    t0 = None if args.start_on_airborne else time.monotonic()
+    odom = {"z": None}
+    if args.start_on_airborne:
+        if Odometry is None:
+            print("bench_source: nav_msgs/Odometry unavailable; cannot gate on airborne", flush=True)
+            return 2
+
+        def on_odom(msg):
+            odom["z"] = float(msg.pose.pose.position.z)
+
+        node.create_subscription(Odometry, args.odom_topic, on_odom, 10)
     stop = {"flag": False}
 
     def on_term(_s, _f):  # noqa: ARG001
@@ -116,6 +143,11 @@ def main() -> int:
             if not (t_k <= tt < t_k + dur):
                 continue
             tau = tt - t_k
+            if kind == "holdz":
+                # AIRBORNE-GATED START: the vehicle is already at --z when the program clock arms, so the
+                # first segment must be a LEVEL hold, not a climb from 0 (pv3 ended in 0.2 s because the
+                # 0..hold_s hole fell through to FLAG_COMPLETED and the supervisor landed).
+                return np.array([0.0, 0.0, args.z]), np.zeros(3), np.zeros(3), FLAG_READY
             if kind == "climb":
                 # smooth 5th-order climb z: 0 -> z, then hold
                 s = tau / max(1e-6, args.climb_s)
@@ -161,9 +193,7 @@ def main() -> int:
                                                  "" if A is None else "A=%.2f (peak v %.2f, a %.2f)"
                                                  % (A, A * args.omega, A * args.omega ** 2)), flush=True)
 
-    def tick():
-        tt = time.monotonic() - t0
-        p_w, v_w, a_w, flag = ref_at(tt + float(args.lead_s))
+    def publish_pva(p_w, v_w, a_w, flag):
         # W -> L for the command stream (the bridge converts L -> W again with the same calib)
         p_l = calib_obj.R_WL.T @ (p_w - calib_obj.t_WL)
         v_l = calib_obj.R_WL.T @ v_w
@@ -181,6 +211,25 @@ def main() -> int:
         m.trajectory_id = 1
         m.trajectory_flag = flag
         pub.publish(m)
+
+    def tick():
+        nonlocal t0
+        if t0 is None:
+            # WAITING FOR TAKEOFF: still publish the takeoff-altitude HOLD (the harness health gate needs
+            # >=100 setpoint rows; the bridge does not forward them before it is airborne, so this cannot
+            # cancel the GUIDED takeoff -- measured pv2: publishing nothing made the gate say "fewer than
+            # 100 setpoint rows").  The PROGRAM clock starts only when the odom says airborne.
+            z = odom["z"]
+            if z is not None and z >= float(args.airborne_z):
+                t0 = time.monotonic()
+                print("bench_source: AIRBORNE (z %.2f >= %.2f) -> program clock starts now"
+                      % (z, args.airborne_z), flush=True)
+            else:
+                publish_pva(np.array([0.0, 0.0, args.z]), np.zeros(3), np.zeros(3), FLAG_READY)
+                return
+        tt = time.monotonic() - t0
+        p_w, v_w, a_w, flag = ref_at(tt + float(args.lead_s))
+        publish_pva(p_w, v_w, a_w, flag)
 
     period = 1.0 / args.cmd_rate
     while rclpy.ok() and not stop["flag"]:

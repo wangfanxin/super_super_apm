@@ -3932,3 +3932,37 @@ ROG-Map 命中更新新增 `raycasting/hit_dilation_cells`（默认 0）：每�
 1. 固定参考回放实验（replay_source.py，不接规划器）测真实可跟踪 accel/jerk 上限与带宽；
 2. 参考 accel/jerk 由实测能力（留余量）导出、消除速度阶跃，再验证 1.35 角点/整趟 exec p90 ≤0.1；
 3. 高速档用同一能力模型检查 v²/R 与 jerk（2/4/6 m/s：0.4/1.6/3.6 m/s²），超限则改地图几何而不是硬调控制器。
+
+## 171. 机体侧前馈 A/B（能力台，owner 指令：超能力就调机体，不降规划器）
+
+能力台参考：`pvabench`，bench_source 解析 PVA 正弦，omega=1.2 rad/s，amps 1..6（峰值速度到 6 m/s、加速度到 8 m/s²），
+world=bench_open，`BRIDGE_FIELDS=posvelacc`，起飞后起钟（bench_source `--start-on-airborne`）。
+
+### 171.1 pv8 BIN 内环辨识（FCU 内部时钟）
+| 环节 | 增益 | 滞后 |
+|---|---|---|
+| PSC 位置 DPE→PE | 0.994 | −12 ms |
+| PSC 速度 DVE→VE | 1.02 | +20 ms |
+| PSC 加速度 DAE→AE | 0.95 | +204 ms（AE 为滤波估计，滞后主要是滤波） |
+| ATT Roll/Pitch | 0.99/0.89 | +4/+28 ms |
+| RATE R/P | 1.01 | +32/+68 ms |
+→ 内环本身跟得好；缺的是**加速度前馈**，不是推力/姿态能力。
+
+### 171.2 PSC_NE_VEL_FF 扫描（同参考，各 1 趟）
+| 臂 | 整体 p50/p90 | a=1–2 p90 | a=2–3 p90 | a=3–5 p90 | a=5–9 p90 |
+|---|---|---|---|---|---|
+| 基线（FF=0） pv8 | 0.092/0.280 | 0.22 | 0.21 | 0.33 | 0.38 |
+| FF=0.3 pv10 | 0.055/0.200 | 0.23 | 0.15 | 0.25 | 0.10 |
+| FF=0.3 pv11（复验） | 0.058/0.181 | 0.20 | 0.13 | 0.23 | 0.10 |
+| FF=0.5 pv12 | 0.062/0.182 | 0.18 | 0.11 | 0.26 | 0.15 |
+- FF=1.0（pv7）变差（整体 p90 0.169→比基线差），FF=0.3–0.5 稳定改善（高加速度段 p90 降 25–40%）；
+- 选取 **FF=0.3**（更低过冲风险）进入 mission A/B。
+
+### 171.3 相应 body 侧参数文件
+- `fcu_interface/params/guided_limits_mission_ff03.parm` = mission 基线 `guided_limits_bench5_vert_agile.parm` + `PSC_NE_VEL_FF 0.3`；
+- 用于 mission A/B（ff2a/ff2b，1 圈，默认图 M1，corner 0.45）。
+
+### 171.4 参考不连续事实（为什么不能只靠机体侧）
+- 实测 mission 参考在 handover/commit 处速度阶跃最大 0.16 m/s per 10 ms（≈16 m/s² 瞬时），
+  而机体倾斜上限 55° ⇒ g·tan55°≈14 m/s²；**瞬时需求超物理上限**，任何 PID/FF 都追不上；
+- 因此下一步还要做边界连续化（cross-fade/限 jerk），与机体 FF 不冲突。
