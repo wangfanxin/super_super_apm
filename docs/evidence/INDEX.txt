@@ -56,3 +56,15 @@ phase140a 144a 151a 158a 150s22b 152s23b 153s24c 163a 164a 164b 165a 166a 167a 1
 bench-1kg-8ms.png  bench-pva-8ms.png  lap1-paths.png  lap2-paths.png  lio-err-t.png
 phase23c-*.png  final/sheet-A-*.png  final/sheet-BEST-94a/98s2x/102a/120a/121a/122a.png
 final/phase44b_*.png  final/planexec-phase44b/66a/81a/83a/90a/102a.png  final/pipeline-target.png
+
+## 2026-11-29 round 40：governor 修复后的当前最佳 = nav100f（NAV100）
+final/sheet-nav100f.png              nav100f 全套图（15/15、W4 CLEAR、Q2 −0.038、exec p90 0.151）
+final/nav100f-topdown.png            nav100f 平面轨迹（冻结 c30b）
+final/nav100f-planexec.png           nav100f P1 规划-执行偏差
+final/phasenav100f-clearance.png     nav100f 净空图（min body-edge −0.038 m；W4 +0.062 m）
+final/nav100f-ts-*.png               速度/位置时序
+final/nav100f-velocity.png           速度跟踪
+final/nav100f-rest2rest.png          角点 rest2rest
+final/nav100f-handover.png           handover 审计
+final/nav100f-lowspeed.png           低速普查
+（对比：gov1 = 15/15/W4 CLEAR/exec 0.142；205a/b 基线 exec 0.121/0.130、Q2 −0.062/−0.047）
