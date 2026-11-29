@@ -21,11 +21,15 @@ MINE='planner_source_super\.py'
 #   只按端口匹配会漏掉它（实测残留两个 super_lio_node 一直占着图）。按"我这副本的配置路径"匹配。
 MYLIO="${DSH_ROOT}/slam/config"
 MYFSM='super_planner/lib/super_planner/fsm_node|super_planner/fsm_node'
+# 2026-11-30 MEASURED: record-odom.py runs with --seconds 0 (forever) and aborted sorties leave it
+# behind; 82 of them had accumulated -> load average 45-50 -> every H6 gate failed.  Match MY script path
+# only, never the other harness copy's recorders.
+MYREC="${DSH_ROOT}/scripts/record-odom.py"
 F=${DSH_ROOT}/scripts/run-mission.sh
 MYLOCK=$(grep -m1 '^LOCK=' "$F" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)
 
 n=0
-for pat in "$MYPORTS" "$MINE" "$MYLIO" "$MYFSM"; do
+for pat in "$MYPORTS" "$MINE" "$MYLIO" "$MYFSM" "$MYREC"; do
   # -f 全命令行匹配；把自己排除在外（$$ 与父 shell）
   for pid in $(pgrep -f "$pat" 2>/dev/null); do
     [ "$pid" = "$$" ] && continue
@@ -37,7 +41,7 @@ sleep 2
 # 二次强杀：还在的用 -9
 # ★ 必须包含 MYFSM（2026-11-26，MEASURED）★  rclcpp 的 fsm_node 捕获 SIGTERM 后走 ROS 关闭，在 rclpy
 #   客户端已死的残留图里**不会退出**（实测 pid 5642 一直 Sl，下一次 sortie 的"残留进程"检查永不通过）。
-for pat in "$MYPORTS" "$MINE" "$MYLIO" "$MYFSM"; do
+for pat in "$MYPORTS" "$MINE" "$MYLIO" "$MYFSM" "$MYREC"; do
   for pid in $(pgrep -f "$pat" 2>/dev/null); do
     [ "$pid" = "$$" ] && continue
     [ "$pid" = "$PPID" ] && continue
@@ -45,7 +49,7 @@ for pat in "$MYPORTS" "$MINE" "$MYLIO" "$MYFSM"; do
   done
 done
 sleep 1
-left=$( { pgrep -f "$MYPORTS"; pgrep -f "$MYLIO"; } 2>/dev/null | grep -v -e "^$$\$" -e "^$PPID\$" | sort -u | wc -l )
+left=$( { pgrep -f "$MYPORTS"; pgrep -f "$MYLIO"; pgrep -f "$MYREC"; } 2>/dev/null | grep -v -e "^$$\$" -e "^$PPID\$" | sort -u | wc -l )
 echo "clean_mine: 杀了 $n 个，残留 $left 条（端口 $MYPORTS + 我的 LIO 配置路径）"
 { pgrep -fa "$MYPORTS"; pgrep -fa "$MYLIO"; } 2>/dev/null | grep -v pgrep | head -3
 

@@ -3998,3 +3998,20 @@ world=bench_open，`BRIDGE_FIELDS=posvelacc`，起飞后起钟（bench_source `-
 ### 172.5 现在的位置
 - 参考连续化单独使用 = 当前最干净：两趟连续有效、全行通过、W4 CLEAR、Q2 −0.025/−0.052；
 - 下一步：blend 0.35（在飞）与 pos-only + blend + FF0.15 的 A/B；目标 corner/整趟 exec p90 ≤0.1。
+
+## 173. 2026-11-30 深夜：发现两类“无效趟”根因（宿主侧，不是控制）
+
+### 173.1 残留 record-odom.py 堆积（已修复）
+- 每次 sortie 起 3 个 `record-odom.py --seconds 0`；被中断的 sortie 不回收，**累积到 82 个** → load 45–50（20 vCPU）；
+- 症状：连续多趟 H6 Fail / 起飞被拒 / 控制发散；
+- 修复：全清 + `clean_harness.sh` 现在按“本副本 scripts/record-odom.py 路径”清理（不碰另一条线）。
+
+### 173.2 LIO→bridge 订阅中途停摆（新发现，未修复）
+- `missionA-bl10a-01-01`：FCU EKF 发散（H5：tap 22.20 m vs FCU 10.78 m），supervisor 报
+  `NAV AGE ... 1.70 s old` 后安全 abort/land；
+- 实测：bridge 的 nav.csv 里 `t_us` 在 **sim t≈81.55 s 之后完全不再更新**（age 从 0.7 s 涨到 1.7 s+，直到 abort），
+  而独立进程的 `record-odom.py` 同时仍收到 LIO 数据（lio.csv 连续、LIO p50 0.017 m）→ **bridge 进程的
+  /lio/robo/odom 订阅本身停摆**，不是 LIO 停发；
+- 同类现象在近期多趟 invalid 中出现（H5/中途 abort）；怀疑 DDS/fastrtps 长会话退化（共享内存/端口/守护进程），
+  需要重启 ROS daemon（或宿主）后复测确认；
+- 飞行侧的安全带生效了（stale>1.5 s → abort + LAND），但这类趟不能计入证据。
