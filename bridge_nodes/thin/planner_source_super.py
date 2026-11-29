@@ -439,60 +439,6 @@ def main() -> int:
                     help="1 = 用 PVA goal（mars PositionCommand 到 <goal-topic>_pva）：goal 仍是角点，"
                          "但把**离开角点的速度**一起给 SUPER，于是轨迹终点不是静止点、转角不停车。"
                          "需要 SUPER 打过 scripts/patch_goal_pva.py 并配置 super_planner/goal_pva_en=true。")
-    ap.add_argument("--clr-gov-margin", type=float, default=0.0,
-                    help="★ 净空调速 ★ >0 时启用：v ≤ (c − margin)/0.154，c = 参考点在前进方向上一小段内的"
-                         "最小柱面距离（0.154 是实测的横向偏差-速度斜率，§37.2）。只降速、不改路径。"
-                         "推荐 0.10–0.15；0=关（老行为）。世界几何从 --world 读。")
-    ap.add_argument("--clr-gov-look-m", type=float, default=0.40,
-                    help="净空调速的前视距离（m）：在前视段内取最小净空，避免进洞才发现。"
-                         "0.4 m ≈ 0.1 s @ 4 m/s。")
-    ap.add_argument("--time-scale-vmax", type=float, default=0.0,
-                    help="时间缩放后参考速度的上限（m/s）。0 = 用薄层限幅。k>1 会让参考整体变快，"
-                         "超过规划自己的上限就是失控的另一种写法。")
-    ap.add_argument("--time-scale-drift", type=float, default=0.35,
-                    help="锁相漂移保护（s）：缩放后的参考在轨迹时间上领先实际参考超过该值就重新锁定。"
-                         "太大 → 参考跑到另一段路径上；太小 → 每次锁定都回到 1× 速度，白做。")
-    ap.add_argument("--time-scale-gate", type=float, default=0.10,
-                    help="同步门槛（m）：先按 k=1 求值多项式，与 SUPER 这条 100 Hz 参考比；"
-                         "差超过该值就这一拍回退到参考（换目标瞬间的旧轨迹保护）。")
-    ap.add_argument("--curv-accel-max", type=float, default=0.0,
-                    help="曲率限速（0=off）：v <= sqrt(a_lat_max / kappa) 限制**发布参考点前进速度**；"
-                         "a_lat_max 建议 1.2-2.0 m/s²（180d 实测参考 a_lat p90 1.30、max 4.79）。"
-                         "这是物理上可实现的实现方式：SUPER 每 100 ms 从实测状态重规划，"
-                         "纯时间重定时不可行；这里用位置指令的进给速率上限实现同样的速度上限。")
-    ap.add_argument("--curv-min-speed", type=float, default=0.40)
-    ap.add_argument("--curv-kappa-min", type=float, default=0.80,
-                    help="死区：只有平滑曲率 kappa >= 该值才启用曲率限速（直道 pass-through，避免全时段位置滞后）")
-    ap.add_argument("--curv-straight-allow", type=float, default=1.05,
-                    help="直道放行系数：v_lim >= 该值 * v_ref 时不限速")
-    ap.add_argument("--curv-kappa-clip", type=float, default=3.0)
-    ap.add_argument("--curv-max-lag-m", type=float, default=0.8,
-                    help="参考点落后实测位置的上限（m），超过则放弃限速、重新对齐（防止被限速拖死在角点）")
-    ap.add_argument("--curv-log", type=int, default=0)
-    ap.add_argument("--time-scale", type=float, default=1.0,
-                    help="★ 时间缩放 ★ >1 时按倍速求值 SUPER 自己的多项式（`--poly-topic`），即**同一条路径、"
-                         "时间压缩 k 倍**：路径不变，所以净空与 W1b 不变。实测同路径的时间最优是 3.53 m/s"
-                         "而规划只给 2.89（§46.2）。1.0=关（老行为）。依赖 --poly-dt 的时钟校准。")
-    ap.add_argument("--poly-dt", type=float, default=0.30,
-                    help="多项式求值的时间偏移（s）。第 69 轮实测：在 +0.30 s 处 |poly − 100Hz 参考| = "
-                         "1.2–3.5 cm（`POLYFIT` 日志），其它偏移都在分米级以上。")
-    ap.add_argument("--poly-topic", default="/planning_cmd/poly_traj",
-                    help="SUPER 自己提交的多项式轨迹（mars PolynomialTrajectory）。--poly-check / "
-                         "--time-scale 用它求值；路径不改，只改时间参数化。")
-    ap.add_argument("--poly-check", type=int, default=0,
-                    help="1 = 每秒把多项式在当前时刻求值，与 100 Hz 参考对比并打印误差（零行为改动，"
-                         "用来确认系数排布与时钟对得上）。")
-    ap.add_argument("--target-mode", default="corner", choices=("corner", "rolling"),
-                    help="★ 目标持续推进（owner 2026-11-26）★ corner = 历史行为（目标=角点，航点状态机逐点推进）；"
-                         "rolling = 每拍把目标放在**航路上当前位置前方 --target-look-m 米**（不超过角点外 "
-                         "0.8 m），目标随飞机连续前移、绝不停在角点/轨迹末点；到达仍由 pacer 的半径/pass-by "
-                         "判据决定。需要 GOAL_PVA=1（终点带速度）否则目标点会退化成静止终点。")
-    ap.add_argument("--target-look-m", type=float, default=3.0,
-                    help="rolling 模式下目标点超前飞机的航路弧长，m（3 m @1.35 m/s ≈ 2.2 s 前视）。")
-    ap.add_argument("--target-step-m", type=float, default=0.8,
-                    help="目标点移动超过这个距离才重发 goal（避免每拍 new_goal 把 SUPER 的 FSM 打爆）。")
-    ap.add_argument("--target-vref", type=float, default=0.0,
-                    help="rolling 目标点的终点速度大小（m/s）；0 = 用 --corner-speed。方向沿航路切线。")
     ap.add_argument("--corner-carry-m", type=float, default=0.0,
                     help="★ 目标持续推进（carrot）：当 --pre-goal-m 已经把本 leg 的目标推进后，把发给 SUPER 的"
                          "目标点从角点沿**出弯方向**再前移这么多米（不在角点上停车）。与 --goal-lookahead-m 不同："
@@ -580,43 +526,6 @@ def main() -> int:
 
     # 启动横幅：把"这一趟到底开了什么"写进日志。一个没被读到的开关和一个没效果的开关长得一样
     # （本项目已为此付过两次学费），所以凡是被命令行打开的参考整形项都在这里报一行。
-    print("ref shaping: gov_kp=%.2f gov_acc=%.2f gov_dec=%.2f gov_along=%d cap=%.2f lead=%.2f "
-          "lp_tau=%.3f"
-          % (float(getattr(args, "ref_gov_kp", 0.0) or 0.0),
-             float(getattr(args, "ref_gov_acc", 0.0) or 0.0),
-             float(getattr(args, "ref_gov_dec", 0.0) or 0.0),
-             int(getattr(args, "ref_gov_along", 0) or 0),
-             float(getattr(args, "ref_catchup_mps", 0.0) or 0.0),
-             float(getattr(args, "ref_lead_s", 0.0) or 0.0),
-             float(getattr(args, "ref_lp_tau", 0.0) or 0.0)), flush=True)
-
-    _adv_s = float(getattr(args, "advance_lookahead_s", 0.0) or 0.0)
-    print("dispatch: advance_s=%.2f advance_margin=%.2f pre_goal=%.2f dispatch_lookahead=%d goal_lead=%d "
-          "goal_lookahead=%.2f corner_carry=%.2f yaw_gate=%.0f"
-          % (_adv_s, float(getattr(args, "advance_margin_m", 0.0) or 0.0),
-             float(getattr(args, "pre_goal_m", 0.0) or 0.0),
-             int(getattr(args, "dispatch_lookahead", 0) or 0),
-             int(getattr(args, "goal_lead", 0) or 0),
-             float(getattr(args, "goal_lookahead_m", 0.0) or 0.0),
-             float(getattr(args, "corner_carry_m", 0.0) or 0.0),
-             float(getattr(args, "goal_switch_yaw_gate_deg", 0.0) or 0.0)), flush=True)
-    if _adv_s > 0.0:
-        _bad = []
-        if int(getattr(args, "dispatch_lookahead", 0) or 0):
-            _bad.append("dispatch_lookahead")
-        if int(getattr(args, "goal_lead", 0) or 0):
-            _bad.append("goal_lead")
-        if float(getattr(args, "goal_lookahead_m", 0.0) or 0.0) > 0.0:
-            _bad.append("goal_lookahead_m")
-        if float(getattr(args, "corner_carry_m", 0.0) or 0.0) > 0.0:
-            _bad.append("corner_carry_m")
-        if float(getattr(args, "goal_switch_yaw_gate_deg", 0.0) or 0.0) > 0.0:
-            _bad.append("goal_switch_yaw_gate_deg")
-        if _bad:
-            print("FATAL: --advance-lookahead-s > 0 cannot be combined with %s (they change the goal "
-                  "independently and would make the dispatch ambiguous)" % ", ".join(_bad), flush=True)
-            return 2
-
     add_lio_path(args.lio_root)
     from common import frames                      # noqa: E402  前工程：唯一的 L↔W 换算
     from planner import cmd_stream                 # noqa: E402  前工程：到达/悬停/推进判定
@@ -645,36 +554,6 @@ def main() -> int:
         corners_w, hold0 = square_tour(args.square_m, args.laps, args.z, first_hold_s=args.first_hold_s,
                                        vertical_first_m=args.vertical_first_m)
     holds = [hold0] + [args.hold_s] * (len(corners_w) - 1)
-
-    # ---- 净空调速需要世界几何：从 --world 读 84 根柱子（薄层本来只拿它打印） ----
-    # 只有 --clr-gov-a-lat > 0 时才用；读不到就自动关闭（不影响任何旧臂）。
-    pillars = None
-    if args.world and os.path.isfile(args.world):
-        try:
-            import yaml as _yaml
-            _wd = _yaml.safe_load(open(args.world, encoding="utf-8"))
-            _pl = _wd.get("pillars") or []
-            if _pl:
-                pillars = np.array([[float(q["x"]), float(q["y"]), float(q.get("r", 0.12))]
-                                    for q in _pl], dtype=float)
-                print("   clearance governor: %d pillars from %s" % (len(pillars), args.world),
-                      flush=True)
-        except Exception as _exc:                        # noqa: BLE001
-            print("   clearance governor: could not read %s (%s); disabled"
-                  % (args.world, _exc), flush=True)
-            pillars = None
-
-    def clr_min(p_w, u_dir, horizon_m, nsamp=6):
-        """参考点附近（并沿前进方向 horizon_m 米内）最小柱面距离，W 系。"""
-        if pillars is None:
-            return None
-        best = np.inf
-        for k in range(nsamp):
-            frac = 0.0 if nsamp == 1 else k / (nsamp - 1.0)
-            q = np.asarray(p_w, float)[:2] + (u_dir[:2] * horizon_m * frac if u_dir is not None else 0.0)
-            d = np.hypot(q[0] - pillars[:, 0], q[1] - pillars[:, 1]) - pillars[:, 2]
-            best = min(best, float(d.min()))
-        return best
 
     # ---- calib：**显式**，没有"拟合一下"这条后路 ----
     # ★ 默认值必须与 bridge 的兜底**逐位一致** ★
@@ -733,10 +612,6 @@ def main() -> int:
     except ImportError as exc:
         print("CANNOT START: mars_quadrotor_msgs 不可用 (%s)" % exc, flush=True)
         return 2
-    try:
-        from mars_quadrotor_msgs.msg import PolynomialTrajectory as PolyTrajMsg
-    except ImportError:
-        PolyTrajMsg = None                              # 老版本没有这条消息时，--time-scale 不可用
 
     # 出口 QoS 与前工程一致：latched，深 5，RELIABLE
     qos = QoSProfile(depth=5, history=HistoryPolicy.KEEP_LAST,
@@ -769,111 +644,6 @@ def main() -> int:
         if state["p_l"] is None:
             return None
         return calib.R_WL @ state["p_l"] + calib.t_WL
-
-    # ---------------- SUPER 的多项式轨迹（可求值） ----------------
-    # 需求来源：实测 `pgf-01` 的参考均速 2.89 m/s，而**同一条路径的时间最优是 3.53 m/s**
-    # （scripts/path_time_optimal.py）—— 也就是说路径没问题，是规划器给的时间分配保守。
-    # SUPER 会把自己的多项式轨迹发出来（/planning_cmd/poly_traj，order 7、每段 time_pos），
-    # 求值它就能按倍速重放（--time-scale），把参考推到接近时间最优，而不改路径（净空/W1b 不变）。
-    def _ros_now():
-        return float(node.get_clock().now().nanoseconds) * 1e-9
-
-    def on_poly(m):
-        state["poly_msg_n"] = state.get("poly_msg_n", 0) + 1
-        try:
-            # ⚠ 同一个 topic 上还发 **HEARTBEAT**（`type` 只有 HEART_BEAT 位、piece_num=0）。
-            #   第一版把 n<=0 当成"坏消息"并把 state["poly"] 清空 —— 于是每个心跳都抹掉刚收到的
-            #   轨迹，POLYCHECK 一行都打不出来（实测 missionA-pgt-01：POLYMSG #1 是 trajectory
-            #   piece_num=2 order=7 len(coef_x)=16，第 2、3 条全是 piece_num=0 的心跳）。
-            #   正确做法：只认 POSITION_TRAJ 位；心跳/其它类型直接忽略，保留上一条有效轨迹
-            #   （陈旧与否由 eval_poly 的时间区间检查兜底）。
-            typ = int(getattr(m, "type", 0))
-            POS = getattr(PolyTrajMsg, "POSITION_TRAJ", 2) if PolyTrajMsg is not None else 2
-            n = int(m.piece_num_pos)
-            o = int(m.order_pos) + 1
-            if state["poly_msg_n"] <= 3:
-                print("POLYMSG #%d type=%d piece_num=%s order=%s len(coef_x)=%d len(time)=%d"
-                      % (state["poly_msg_n"], typ, n, m.order_pos,
-                         len(m.coef_pos_x), len(m.time_pos)), flush=True)
-            if not (typ & POS) or n <= 0 or o < 2:
-                return
-            cx = np.asarray(m.coef_pos_x, float).reshape(n, o)
-            cy = np.asarray(m.coef_pos_y, float).reshape(n, o)
-            cz = np.asarray(m.coef_pos_z, float).reshape(n, o)
-            dur = np.asarray(m.time_pos, float)
-            if dur.size != n:
-                return
-            # ⚠ 字段名随版本不同：装好的 mars_quadrotor_msgs 里是 `start_wt_pos`（小写 wt），
-            #   而 upstream 的 .msg 写的是 `start_WT_pos`。实测：按大写取会抛 AttributeError，
-            #   被下面的 except 吞掉，多项式恒为 None —— 校验飞行 POLYCHECK 一行都没有。
-            swt = getattr(m, "start_wt_pos", None)
-            if swt is None:
-                swt = getattr(m, "start_WT_pos", None)
-            if swt is None:
-                return
-            # ⚠ 类型也要兼容：upstream 的 .msg 是 `time start_WT_pos`，而**装好的**消息是
-            #   `double start_wt_pos`（`get_fields_and_field_types()` 实测）。按 Time 取 `.sec`
-            #   会抛 AttributeError，被 except 吞掉 → 多项式恒为 None（两次校验飞行的 POLYCHECK
-            #   一行都没有，原因就在这里）。
-            if hasattr(swt, "sec"):
-                st = float(swt.sec) + 1e-9 * float(swt.nanosec)
-            else:
-                st = float(swt)
-            state["poly"] = (st, np.cumsum(dur), cx, cy, cz)
-        except Exception:                               # noqa: BLE001
-            state["poly"] = None
-
-    def eval_poly(now_ros, scale):
-        """在 tau = (now - start) * scale 处求值；超出这条轨迹的时间范围返回 None。"""
-        p = state.get("poly")
-        if p is None:
-            return None
-        st, cum, cx, cy, cz = p
-        tau = (now_ros - st) * float(scale)
-        if tau < 0.0 or tau > cum[-1]:
-            return None
-        i = int(np.searchsorted(cum, tau, side="right"))
-        i = min(i, len(cum) - 1)
-        t = tau - (cum[i - 1] if i > 0 else 0.0)
-        pw = np.array([t ** k for k in range(cx.shape[1])])
-        return np.array([float(cx[i] @ pw), float(cy[i] @ pw), float(cz[i] @ pw)])
-
-    def eval_poly_tau(tau):
-        """在显式的轨迹时间 tau 处求值（时间缩放的锁相用）；越界返回 None。"""
-        p = state.get("poly")
-        if p is None:
-            return None
-        st, cum, cx, cy, cz = p
-        if tau < 0.0 or tau > cum[-1]:
-            return None
-        i = int(np.searchsorted(cum, tau, side="right"))
-        i = min(i, len(cum) - 1)
-        t = tau - (cum[i - 1] if i > 0 else 0.0)
-        pw = np.array([t ** k for k in range(cx.shape[1])])
-        return np.array([float(cx[i] @ pw), float(cy[i] @ pw), float(cz[i] @ pw)])
-
-    def lock_tau(p_cmd, span=2.0, step=0.02):
-        """在多项式上找与当前 100 Hz 指令最匹配的轨迹时间 tau（锁相）。
-
-        为什么需要它：`--poly-dt` 那个**绝对**偏移并不稳（实测 POLYCHECK 残差 0.28/0.60/0.30 m，
-        只有少数拍是 1–3 cm），所以不能用一个常数去对齐。改为每拍在多项式上做一次一维搜索，
-        得到"这条参考现在处在轨迹的哪个时刻"，再让缩放后的参考从这个锁点按 k 倍速前进。
-        """
-        p = state.get("poly")
-        if p is None:
-            return None, None
-        st, cum, cx, cy, cz = p
-        tau0 = _ros_now() - st
-        best, best_tau = 1e9, None
-        taus = np.arange(max(0.0, tau0 - span), min(cum[-1], tau0 + span) + 1e-9, step)
-        for tt in taus:
-            q = eval_poly_tau(float(tt))
-            if q is None:
-                continue
-            e = float(np.linalg.norm(np.asarray(q)[:2] - np.asarray(p_cmd, float)[:2]))
-            if e < best:
-                best, best_tau = e, float(tt)
-        return best_tau, best
 
     def on_odom(m):
         p = np.array([m.pose.pose.position.x, m.pose.pose.position.y, m.pose.pose.position.z])
@@ -920,42 +690,6 @@ def main() -> int:
         # budget so a LATER deadlock (e.g. Traj finish before the arrival gate) gets its own attempts.
         state["stale_resends"] = 0
         state["last_stale_resend_t"] = -1e9
-        # ★ 多项式校验（--poly-check）★ 把 SUPER 自己的多项式在当前时刻求值，与这条 100 Hz
-        #   参考对比。两者对得上，就说明"按倍速求值"是可行的（时间缩放的唯一前提）。
-        if state.get("poly") is not None and int(getattr(args, "poly_check", 0)):
-            now_ros = _ros_now()
-            p_poly = eval_poly(now_ros, 1.0)
-            if p_poly is None:
-                state["poly_none_n"] = state.get("poly_none_n", 0) + 1
-                if state["poly_none_n"] in (10, 200, 1000):
-                    _st, _cum = state["poly"][0], state["poly"][1]
-                    print("POLYMSG eval None: now=%.3f start=%.3f total=%.3f tau=%.1f "
-                          "(现在 - 起点 必须在 [0, total] 内)" % (now_ros, _st, _cum[-1], now_ros - _st),
-                          flush=True)
-            elif p_poly is not None:
-                d = float(np.linalg.norm(np.asarray(p_poly)[:2]
-                                         - np.array([m.position.x, m.position.y])))
-                state["poly_err"] = d if state.get("poly_err") is None else 0.9 * state["poly_err"] + 0.1 * d
-                state["poly_n"] = state.get("poly_n", 0) + 1
-                if state["poly_n"] % 100 == 0:
-                    print("POLYCHECK n=%d  |poly(%s) - cmd| = %.4f m (filtered %.4f)"
-                          % (state["poly_n"], "now", d, state["poly_err"]), flush=True)
-                    # ★ 自校准：扫一个时间偏移 δ，报"最优 δ 与残差" ★
-                    #   实测第一版残差 0.28–0.60 m 且偶发 3.9 m —— 前者对应 ~75 ms 的时钟差
-                    #   （4 m/s × 0.075 s），后者是取到了旧轨迹。δ 一旦稳定，就能用它做时间缩放。
-                    best_e, best_dt = 1e9, 0.0
-                    for dt_s in np.arange(-0.30, 0.3001, 0.01):
-                        q = eval_poly(now_ros + float(dt_s), 1.0)
-                        if q is None:
-                            continue
-                        e = float(np.linalg.norm(np.asarray(q)[:2]
-                                                 - np.array([m.position.x, m.position.y])))
-                        if e < best_e:
-                            best_e, best_dt = e, float(dt_s)
-                    state["poly_dt"] = best_dt
-                    print("POLYFIT  best |poly - cmd| = %.4f m at dt = %+.2f s"
-                          % (best_e, best_dt), flush=True)
-
     def seg_len_w(i):
         if i <= 0:
             return float(np.linalg.norm(corners_w[0][:2]))
@@ -984,9 +718,6 @@ def main() -> int:
     qos_ref = QoSProfile(depth=10, history=HistoryPolicy.KEEP_LAST,
                          reliability=ReliabilityPolicy.BEST_EFFORT)
     node.create_subscription(MarsMsg, args.super_cmd_topic, on_ref, qos_ref)
-    if PolyTrajMsg is not None:
-        node.create_subscription(PolyTrajMsg, args.poly_topic, on_poly, qos_ref)
-
     def publish_goal_if_needed(force=False):
         """pacer 换航点 → 一次 W→L 的 goal 给 SUPER（显式用 calib，不拟合）。
 
@@ -1011,82 +742,6 @@ def main() -> int:
         #   pacer's radius/pass-by test remains the ONLY arrival authority (so W1/W1b bookkeeping is
         #   untouched).  The goal is re-sent only when the moving target has advanced `--target-step-m`
         #   (0.8 m) or the leg changed -- a fine-grained resend would restart the FSM's new_goal every tick.
-        tmode = str(getattr(args, "target_mode", "corner"))
-        look = float(getattr(args, "target_look_m", 0.0) or 0.0)
-        step = max(0.1, float(getattr(args, "target_step_m", 0.8) or 0.8))
-        vref = float(getattr(args, "target_vref", 0.0) or 0.0)
-        if vref <= 0.0:
-            vref = float(getattr(args, "corner_speed", 1.2) or 1.2)
-        if tmode == "rolling" and look > 0.0 and state["p_l"] is not None \
-                and 1 <= pacer.i_leg < len(corners_l) - 1:
-            prev = corners_l[pacer.i_leg - 1]
-            cur = corners_l[pacer.i_leg]
-            nxt = corners_l[pacer.i_leg + 1]
-            u = (cur - prev)[:2]
-            Lseg = float(np.linalg.norm(u))
-            if Lseg > 1e-6:
-                u = u / Lseg
-                p_l = np.asarray(state["p_l"], float)
-                s = float(np.clip((p_l[:2] - prev[:2]) @ u, 0.0, Lseg))
-                # 目标点规则（避免切弯）：远处沿本 leg 连续前移；进入"距角点 <= look"后目标**就是角点**
-                # （轨迹穿过角点，W1b 的真值 0.5 m 盒不会被切掉），终点速度给 bisector 出弯速度；
-                # pacer 一到点（半径/pass-by）就换下一条 leg，目标随即落到下一段 3 m 处 —— 飞机不用停。
-                uo = (nxt - cur)[:2]
-                no = float(np.linalg.norm(uo))
-                uo = uo / no if no > 1e-6 else u
-                if (Lseg - s) <= look:
-                    tgt_l = cur[:2]
-                    mode = str(getattr(args, "corner_mode", "bisector"))
-                    if mode == "incoming":
-                        tang = u
-                    elif mode == "outgoing":
-                        tang = uo
-                    else:
-                        bib = u + uo
-                        nb = float(np.linalg.norm(bib))
-                        tang = bib / nb if nb > 1e-6 else uo
-                    v_out_now = float(getattr(args, "corner_speed", 1.2) or 1.2)
-                else:
-                    s_t = s + look
-                    tgt_l = prev[:2] + u * s_t
-                    tang = u
-                    v_out_now = vref
-                tgt_l3 = np.array([tgt_l[0], tgt_l[1], cur[2]], float)
-                last = state.get("roll_last_pt")
-                leg_changed = state.get("roll_last_leg") != pacer.i_leg
-                if last is None or leg_changed or float(np.linalg.norm(tgt_l3 - last)) >= step or force:
-                    state["roll_last_pt"] = tgt_l3.copy()
-                    state["roll_last_leg"] = pacer.i_leg
-                    vel_l = np.array([tang[0] * v_out_now, tang[1] * v_out_now, 0.0], float)
-                    if int(getattr(args, "goal_pva", 0)):
-                        m = MarsMsg()
-                        m.header.stamp = node.get_clock().now().to_msg()
-                        m.header.frame_id = cmd_stream.FRAME_L
-                        m.position.x, m.position.y, m.position.z = (float(tgt_l3[0]), float(tgt_l3[1]),
-                                                                    float(tgt_l3[2]))
-                        m.velocity.x, m.velocity.y, m.velocity.z = (float(vel_l[0]), float(vel_l[1]),
-                                                                    float(vel_l[2]))
-                        m.acceleration.x = m.acceleration.y = m.acceleration.z = 0.0
-                        m.jerk.x = m.jerk.y = m.jerk.z = 0.0
-                        m.yaw, m.yaw_dot = 0.0, 0.0
-                        m.trajectory_id = int(pacer.i_leg + 1)
-                        m.trajectory_flag = 1
-                        goal_pva_pub.publish(m)
-                    else:
-                        g = PoseStamped()
-                        g.header.stamp = node.get_clock().now().to_msg()
-                        g.header.frame_id = cmd_stream.FRAME_L
-                        g.pose.position.x, g.pose.position.y, g.pose.position.z = (float(tgt_l3[0]),
-                                                                                   float(tgt_l3[1]),
-                                                                                   float(tgt_l3[2]))
-                        g.pose.orientation = Quaternion(w=1.0)
-                        goal_pub.publish(g)
-                    print("GOAL ROLL leg %d: target L(%.2f, %.2f) s=%.2f/%.2f m v_ref %.2f%s"
-                          % (pacer.i_leg + 1, tgt_l3[0], tgt_l3[1], float(np.clip(s + look, 0, Lseg)), Lseg, v_out_now,
-                             "  [resend]" if force else ""), flush=True)
-                    state["last_goal_t"] = now_goal()
-            return
-
         pre = float(getattr(args, "pre_goal_m", 0.0) or 0.0)
         sent_i = pacer.i_leg
         # ⚠ 停机坪那一条腿（i_leg=0，竖直起飞）**不能用 pre-goal**：实测 missionA-pg-01（tag 撞名，
@@ -1511,75 +1166,6 @@ def main() -> int:
         #   所以无法通过"延迟回放"把参考变慢（延迟点会落在新轨迹之外）；能实现同一速度上限的方式是
         #   限制**发布点的进给速率**：p_pub 每拍最多向 ref 前进 v_lim*dt，弯道里 ref 很快而 p_pub 被限速，
         #   飞机因此减速，SUPER 下一拍从（已经慢下来的）实测状态重规划。直道 v_lim=|v_ref|，不受影响。
-        if (float(getattr(args, "curv_accel_max", 0.0) or 0.0) > 0.0
-                and state.get("_src") == "super" and not state.get("is_hold", False)
-                and ref is not None):
-            try:
-                _v = np.asarray(ref[1], float); _a = np.asarray(ref[2], float)
-                _vh = _v[:2]; _ah = _a[:2]
-                _sp = float(np.linalg.norm(_vh))
-                _kl = float(abs(_vh[0] * _ah[1] - _vh[1] * _ah[0]) / max(_sp ** 3, 1e-6))
-                _kl = min(_kl, float(getattr(args, "curv_kappa_clip", 3.0) or 3.0))
-                # IIR 平滑，避免 a 的噪声让限速抖动
-                state["curv_kappa_f"] = 0.7 * float(state.get("curv_kappa_f", _kl)) + 0.3 * _kl
-                _kf = float(state["curv_kappa_f"])
-                _amax = float(args.curv_accel_max)
-                _vlim = float(np.sqrt(_amax / max(_kf, 1e-4))) if _kf > 1e-3 else _sp
-                _vlim = float(min(_sp, max(_vlim, float(getattr(args, "curv_min_speed", 0.4) or 0.4))))
-                _kmin = float(getattr(args, "curv_kappa_min", 0.80) or 0.80)
-                _straight = float(getattr(args, "curv_straight_allow", 1.05) or 1.05)
-                _engaged = (_kf >= _kmin) and (_vlim < _sp * _straight)
-                if not _engaged:
-                    # straight / below the dead-band: pass the reference through untouched (no lag)
-                    state["curv_pub"] = np.array(ref[0], float).reshape(3).copy()
-                else:
-                    _dt_g = max(1e-4, now - state["last_pub_t"]) if state.get("last_pub_t") is not None \
-                        else 1.0 / max(1.0, args.cmd_rate)
-                    _p_ref = np.asarray(ref[0], float).reshape(3)
-                    _p_pub = state.get("curv_pub")
-                    if _p_pub is None:
-                        state["curv_pub"] = np.array(_p_ref, float).copy(); _p_pub = state["curv_pub"]
-                    else:
-                        _step = _p_ref - _p_pub
-                        _ds = float(np.linalg.norm(_step[:2]))
-                        if _ds > 1e-6:
-                            _allow = min(_ds, _vlim * _dt_g)
-                            _p_pub = _p_pub + _step * (_allow / _ds)
-                        state["curv_pub"] = _p_pub
-                        # the vehicle itself must stay within --curv-max-lag-m of the published point; if the
-                        # lag explodes (a corner the plan keeps accelerating through), SNAP forward and log it.
-                        _pl = state.get("p_l")
-                        if _pl is not None and float(np.linalg.norm((_p_ref - _p_pub)[:2])) > float(args.curv_max_lag_m):
-                            state["curv_pub"] = _p_ref.copy()
-                            state["curv_snap_n"] = int(state.get("curv_snap_n", 0)) + 1
-                            if int(getattr(args, "curv_log", 0)):
-                                print("CURVGOV-SNAP: lag cap %.2f m hit, re-align at kappa=%.2f v_ref=%.2f"
-                                      % (float(args.curv_max_lag_m), _kf, _sp), flush=True)
-                        _p_pub = state["curv_pub"]
-                    if _p_pub is None:                     # defensive: never let the governor publish None
-                        _p_pub = np.array(_p_ref, float).copy(); state["curv_pub"] = _p_pub
-                    state["curv_vlim"] = _vlim
-                    state["curv_n"] = int(state.get("curv_n", 0)) + 1
-                    if int(getattr(args, "curv_log", 0)) and state["curv_n"] % 50 == 0:
-                        print("CURVGOV n=%d kappa=%.2f v_ref=%.2f v_lim=%.2f lag=%.2f snap=%d"
-                              % (state["curv_n"], _kf, _sp, _vlim,
-                                 float(np.linalg.norm((_p_ref - _p_pub)[:2])),
-                                 int(state.get("curv_snap_n", 0))), flush=True)
-                    # publish the RATE-LIMITED point, with the velocity/acceleration consistent with the rate
-                    _frac = 1.0
-                    if float(np.linalg.norm((_p_ref - _p_pub)[:2])) > 1e-9 and _sp > 1e-6:
-                        _frac = min(1.0, float(np.linalg.norm((_p_ref - _p_pub)[:2])) /
-                                    max(_vlim * _dt_g, 1e-9))
-                    s = cmd_stream.CmdSample(
-                        np.array([_p_pub[0], _p_pub[1], _p_pub[2]]),
-                        np.asarray(s.v, float) * _frac,
-                        np.asarray(s.a, float) * _frac * _frac,
-                        s.yaw, s.yaw_dot, s.trajectory_id, s.trajectory_flag)
-            except Exception as _e_curv:                 # noqa: BLE001
-                if int(getattr(args, "curv_log", 0)):
-                    import traceback as _tb_curv
-                    print("CURVGOV error:", _e_curv, flush=True)
-                    print(_tb_curv.format_exc(), flush=True)
         # ★ WHTF-REF-VSLEW：指令速度的 slew 限制（0 = 关）★
         #   位置保持规划器给的点（位置本来就有速率钳位），只把速度限制成飞机跟得上的变化率。
         if float(getattr(args, "ref_v_slew", 0.0) or 0.0) > 0.0 and state.get("n_ref", 0) > 0:
@@ -1616,75 +1202,6 @@ def main() -> int:
         #   所以真正的限幅必须是"速率 × dt"：6 m/s 的滑移上限把 4.3 m 抹到 0.7 s，
         #   压力落到姿态环能跟的范围内；而 4 m/s 的真实巡航参考只走 0.04 m/拍，
         #   远在 0.06 m 的限幅之内，不会被削。
-        # ★ 未限幅的规划点，留给调速器用 ★
-        #   下面的位置限幅会把 `s.p` 夹到 `last_pub` 周围 `REF_MAX × dt`（4.5 m/s × 10 ms = 0.045 m）
-        #   的球里。第一版沿航迹调速器读的是**夹过的** `s.p`，于是它看到的"沿航迹滞后"永远 ≤0.045 m、
-        #   算出的速度封在 kp×0.045 = 0.9 m/s —— 实测 missionA-rs-01：参考 61 % 的时间在 0.5–1.5 m/s、
-        #   整趟 262 s、只判到 11/13（W6 反而漂亮：零延迟 0.188 m，因为指令慢到飞机完全跟得上）。
-        #   调速器要的是**规划真正的落点**，所以在这里先存一份。
-        # ★ 时间缩放（--time-scale k>1）★
-        #   校验（第 69 轮 pgx-01）：SUPER 自己的多项式在 `now + 0.30 s` 处与它自己的 100 Hz 参考
-        #   相差 **1.2–3.5 cm**（`POLYFIT` 日志），所以"按倍速求值同一条多项式"就是**同一条路径、
-        #   时间压缩 k 倍**：路径不变 → 净空与 W1b 不变，只有时间参数化变快。
-        #   动机：实测参考路径的时间最优是 **3.53 m/s**，而规划只给 2.89（§46.2）。
-        #
-        #   第 69 轮首飞（`pgy-01`，k=1.15）不可用：路径 708 m、接触、`|v_poly|` 首拍 7.86 m/s。
-        #   三个工程原因与修法（都在这一版里）：
-        #     ① 速度用 0.02 s 前向差分 → 多项式**分段边界**处一阶导不连续 → 尖峰。
-        #        修：**中心差分**（±0.10 s）+ |v| 钳到规划上限。
-        #     ② `state["poly"]` 可能与**正在执行的轨迹不同步**（换目标瞬间）。
-        #        修：先按 k=1 求值，与 SUPER 这条 100 Hz 参考比；差 >0.10 m 就这一拍**回退到参考**。
-        #     ③ k>1 让参考速度整体 ×k，会超过规划自己的上限。
-        #        修：`--time-scale-vmax` 钳位（默认 = 薄层限幅）。
-        if args.time_scale > 1.0 and state.get("poly") is not None:
-            tau_lock, lock_err = lock_tau(np.asarray(s.p, float))
-            state["ts_sync_err"] = lock_err if lock_err is not None else 1e9
-            if tau_lock is not None and lock_err is not None and lock_err <= float(args.time_scale_gate):
-                # 锁点：如果还没有自己的轨迹时间、或与锁点漂得太远，就重新锁定
-                tau_cur = state.get("ts_tau")
-                if tau_cur is None:
-                    tau_cur = tau_lock
-                    state["ts_t" + "_prev"] = now
-                else:
-                    dtk = max(0.0, now - state.get("ts_t_prev", now))
-                    tau_cur = tau_cur + float(args.time_scale) * dtk
-                state["ts_t_prev"] = now
-                # 漂移保护：缩放后的参考不能领先/落后实际轨迹太多（否则就是另一条路径了）
-                if abs(tau_cur - tau_lock) > float(args.time_scale_drift):
-                    tau_cur = tau_lock                      # 重新锁定
-                    state["ts_relock"] = state.get("ts_relock", 0) + 1
-                state["ts_tau"] = tau_cur
-                q0 = eval_poly_tau(tau_cur)
-                qa = eval_poly_tau(max(0.0, tau_cur - 0.10))
-                qb = eval_poly_tau(tau_cur + 0.10)
-                if q0 is not None and qa is not None and qb is not None:
-                    _p = np.asarray(q0, dtype=float)
-                    _v = (np.asarray(qb, dtype=float) - np.asarray(qa, dtype=float)) * (
-                        float(args.time_scale) / 0.20)
-                    _nv = float(np.linalg.norm(_v[:2]))
-                    _vlim = (float(args.time_scale_vmax) if args.time_scale_vmax > 0
-                             else max(1.0, float(args.ref_max_speed_mps)))
-                    if _nv > _vlim and _nv > 1e-9:
-                        _v = _v * (_vlim / _nv)
-                    s.p = np.array([_p[0], _p[1], float(s.p[2])])
-                    s.v = np.array([_v[0], _v[1], 0.0])
-                    state["ts_n"] = state.get("ts_n", 0) + 1
-                    if state["ts_n"] % 500 == 0:
-                        print("TIMESCALE k=%.2f |v_ts|=%.2f m/s lock=%.3f m lead=%+.2f s "
-                              "(n=%d skip=%d relock=%d)"
-                              % (args.time_scale, float(np.linalg.norm(_v[:2])), lock_err,
-                                 tau_cur - tau_lock, state["ts_n"],
-                                 state.get("ts_skip", 0), state.get("ts_relock", 0)), flush=True)
-                else:
-                    state["ts_skip"] = state.get("ts_skip", 0) + 1
-            else:
-                state["ts_skip"] = state.get("ts_skip", 0) + 1
-                if state["ts_skip"] in (5, 200, 2000):
-                    print("TIMESKIP lock_err=%s (gate %.2f m) tau0=%.3f — 锁相失败，这一拍用参考"
-                          % ("None" if lock_err is None else "%.3f m" % lock_err,
-                             float(args.time_scale_gate),
-                             _ros_now() - state["poly"][0]), flush=True)
-                state["ts_tau"] = None
         p_super_raw = np.asarray(s.p, dtype=float).copy()
         if args.ref_z_hold > 0 and not state.get("z_latch"):
             hw = here_w()
@@ -1696,13 +1213,6 @@ def main() -> int:
         if state["last_pub"] is not None and (args.ref_max_speed_mps > 0 or args.ref_clamp_m > 0):
             prev_t = state.get("last_pub_t")
             dt = (now - prev_t) if prev_t is not None else 1.0 / max(1.0, args.cmd_rate)
-            # ★★ 净空调速（--clr-gov-margin）★★
-            #   这条链的**最深横向偏差随速度线性增长**（46 趟拟合，§37.2）：deep(v) = 0.154·v − 0.014。
-            #   所以"别跑得比余量快"的正确关系式是 v ≤ (c − margin) / 0.154，其中 c 是参考点在
-            #   **前进方向上看一小段**的最小柱面距离（不是刹车距离——净空是横向的，不是纵向的）。
-            #   它只降速、不改路径，所以 W1b 与参考净空本身都不受影响。
-            #   动机：missionA-pgl-01 在 5.6/5.4 下接触（跟踪向内 0.262 m，参考只剩 +0.204 m），
-            #   同一套参数的 pgf-01 却是 +0.275 —— 净空需要"跟着余量走"的调速，而不是固定上限。
             v_cap = float(args.ref_max_speed_mps)
             # ★ 发射段限速（--entry-max-speed-mps）★
             #   起飞后的第一条腿（pad -> c1 的对角线）是从**悬停**直接接到 4-5 m/s 的参考：飞机滞后
@@ -1711,28 +1221,6 @@ def main() -> int:
             #   顶掉的（第一段 0.81，其余 0.56/0.51/0.58）。发射段本身没有速度指标，慢一点不损失什么。
             if float(getattr(args, "entry_max_speed_mps", 0.0)) > 0.0 and pacer.i_leg <= 1:
                 v_cap = min(v_cap, float(args.entry_max_speed_mps))
-            if pillars is not None and args.clr_gov_margin > 0:
-                u_dir = state.get("last_dir")
-                if u_dir is None:
-                    u_dir = p_super_raw[:2] - np.asarray(state["last_pub"], float)[:2]
-                    nn = float(np.linalg.norm(u_dir))
-                    u_dir = (u_dir / nn) if nn > 1e-6 else None
-                c_now = clr_min(s.p[:2], u_dir, args.clr_gov_look_m)
-                if c_now is not None:
-                    v_safe = max(0.0, (c_now - args.clr_gov_margin) / 0.154)
-                    # 平滑：不平滑的 cap 会"卡一下、放一下"，把峰值顶高（实测 pgn-01：p95 4.30
-                    # vs 无调速的 4.08），W6 反而超了 0.04。100 Hz 下 α=0.05 ≈ 0.2 s 时间常数。
-                    prev_cap = state.get("clr_v_cap", v_safe)
-                    v_safe = 0.95 * prev_cap + 0.05 * v_safe
-                    state["clr_v_cap"] = v_safe
-                    if v_safe < v_cap:
-                        v_cap = v_safe
-                        state["clr_gov_hits"] = state.get("clr_gov_hits", 0) + 1
-                        state["clr_gov_c"] = c_now
-                    if now - state.get("clr_gov_t", 0.0) > 3.0:
-                        state["clr_gov_t"] = now
-                        print("CLRGOV c=%.3f m -> v_safe %.2f m/s (cap now %.2f, hits %d)"
-                              % (c_now, v_safe, v_cap, state.get("clr_gov_hits", 0)), flush=True)
             cap = v_cap * max(dt, 1e-3)
             if args.ref_clamp_m > 0:
                 cap = min(cap, args.ref_clamp_m)
