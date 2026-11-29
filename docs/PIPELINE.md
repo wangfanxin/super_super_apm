@@ -80,19 +80,22 @@ lidar_imu（10 Hz 点云 + 200 Hz IMU）
 - 关键配置（`hku_super/config/super_planner_hex.yaml`）：
   `max_vel 1.35 / max_acc 6 / max_jerk 15 / max_omg 2.5 / planning_horizon 16 m / receding_dis 1.0 m /
   replan_rate 10 Hz / replan_forward_dt 0.1 s / replan_time_limit 0.35 s /
-  corridor_bound_dis 0.8 / corridor_line_max_length 1.0(6.0) / map_size 24 / inflation_step 2 /
-  goal_pva_en true / hot_start_en true / goal_vel_en false`。
+  corridor_bound_dis 0.8 / corridor_line_max_length 1.0(6.0) / map_size 24 / **inflation_step 3** /
+  **robot_r 0.18** / goal_pva_en true / hot_start_en true / goal_vel_en false`
+  （这是 `_c30b`；基准 `super_planner_hex.yaml` 是 inflation_step 2 / robot_r 0.10）。
 - **已应用的补丁**（`hku_super/patches/`，`scripts/check_static.sh` 会检查关键几个）：
   | 补丁 | 内容 |
   |---|---|
   | patch 9 | 重规划时保持发布已提交轨迹（不静默） |
   | patch 10 | `super_planner/replan_time_limit` 墙钟预算（0.35 s） |
   | patch 15 `patch_super_pva_tail.py` | PVA goal 后追加 `pva_tail_len` 米直线延长段（默认 0=关），让轨迹终点不在角点；**实验开关，尚未定论** |
-- plan box 的目标/到达参数（当前最佳 180b 实际值）：
+- plan box 的目标/到达参数（**当前最佳 `_c30b` 实际值**：205a/205b，见 §153/§156）：
   `--arrive-m 0.3 --pre-goal-m 0.8 --pass-by-m 0.6 --pass-by-long-m 1.0 --corner-mode bisector
-   --corner-speed 0.9 --goal-pva 1`；`--advance-lookahead-s`（R1'，默认 0）、`--advance-max-m 3.8`、
-  `--resync-s 1.5`、`--dispatch-lookahead`（默认 0）。
-  （`CORNER_EXIT_LOOK/TRIGGER` 与 `REF_DEADRECKON` 已在清理中删除——它们被真飞否决。）
+   --corner-speed 0.9 --goal-pva 1 --ref-no-retract 1 --ref-washout-tau 2.0 --ref-washout-vmax 0.15
+   --ref-z-offset-m 0.118 --ref-z-hold 2.0 --ref-z-tol 0.005 --ref-z-latch-m 1.2`。
+  薄层已清理（2026-11-29）：time-scale/polyfit、净空调速、曲率限速、rolling target、reference governor、
+  faithful/lead/low-pass/catchup/final-slew/handover-gate/retract-dr/no-fold、advance/dispatch-lookahead、
+  goal-lead/goal-lookahead/corner-carry/yaw-gate 等已关闭实验全部删除（plan source 2441 → 1291 行）。
 
 ## 6. 世界与任务
 
@@ -574,3 +577,12 @@ a   = 限幅(v - v_prev, ±a_max·dt)
   - `nav2_smoother/src/simple_smoother.cpp`（+ `savitzky_golay_smoother.cpp`、`nav2_constrained_smoother`）
 - 官方文档（供交叉核对）：Waypoint Follower <https://docs.nav2.org/configuration_and_development/configuration_guide/core_servers/waypoint_follower/>；
   Nav2 文档主页 <https://docs.nav2.org/>
+
+## 10. 2026-11-29 工程整理（薄层清理）
+- plan box 只保留当前生效的开关：pacer/到达/pass-by/pre-goal/resync、PVA 目标（bisector+corner speed）、
+  reference washout + no-retract、z offset/hold/latch、rate clamp、stale hold/resend/watchdog；
+  已删除的实验（time-scale/polyfit、clearance/curvature governor、rolling target、reference governor、
+  faithful/lead/low-pass/catchup/final-slew/handover-gate/retract-dr/no-fold、advance/dispatch-lookahead、
+  goal-lead/goal-lookahead/corner-carry/yaw-gate）及其模块/脚本/测试/启动参数；
+- 配置目录只保留 `super_planner_hex_hs_cache.yaml`（基准）、`_c30b`（当前最佳）、`_audit`（诊断转储）；
+- 薄层单测 `--selftest`、`scripts/check_static.sh`、`tests/run_all.sh` 均通过。
