@@ -361,6 +361,12 @@ def main() -> int:
                          "为什么需要它：本文件以前把 a 一律发 0（实测 wire.csv 全程 |a| = 0.000），"
                          "于是飞控只能靠位置/速度误差去'制造'加速度，沿航迹残差因此 p90 0.61 m。"
                          "发布 a = dv/dt 后 (p, v, a) 仍是同一条轨迹（自洽），且天然被 --ref-gov-acc 限住。")
+    ap.add_argument("--ref-blend-s", type=float, default=0.0,
+                    help="WHTF-REF-BLEND: cross-fade p/v/a at reference jumps (handover/commit); 0=off")
+    ap.add_argument("--ref-blend-dp", type=float, default=0.40,
+                    help="position-jump threshold that starts the cross-fade [m]")
+    ap.add_argument("--ref-blend-dv", type=float, default=0.35,
+                    help="velocity-jump threshold that starts the cross-fade [m/s]")
     ap.add_argument("--ref-lead-s", type=float, default=0.0,
                     help="命令超前量（秒）：把 SUPER 的点沿它自己的速度方向外推这么多秒再喂给调速器。"
                          "为什么要它：本机位置环实测滞后 0.3-0.4 s，参考若就是'现在'，飞机永远"
@@ -2339,6 +2345,41 @@ def main() -> int:
             state["_clamped"] = 1 if clamped else 0
         except Exception:  # noqa: BLE001
             state["_clamped"] = int(state.get("_clamped", 0))
+        # WHTF-REF-BLEND: at handover/commit the SUPER reference steps |dv| up to 0.16 m/s in one 10 ms
+        # tick (=16 m/s^2 instantaneous) while the tilt limit is g*tan(55 deg)=14 m/s^2 -- physically
+        # infeasible; the posvelacc arm turns it into a 17.5 m/s truth spike (missionA-pc3b, W4 contact).
+        # Here the OLD reference is extrapolated (constant acceleration) and blended into the NEW one for
+        # --ref-blend-s seconds, so (p,v,a) stay continuous and self-consistent. The plan itself is NOT
+        # bounded any lower -- this is continuity, not a speed/acceleration ceiling.
+        if float(getattr(args, "ref_blend_s", 0.0) or 0.0) > 0.0:
+            _prev = state.get("out_prev")
+            _pp2 = np.asarray(p_pub, float).copy()
+            if _prev is not None:
+                _dp = float(np.linalg.norm(_pp2[:2] - _prev[0][:2]))
+                _dv = float(np.linalg.norm(np.asarray(v_pub, float)[:2] - _prev[1][:2]))
+                if state.get("blend_t0") is None and (_dp > float(args.ref_blend_dp)
+                                                      or _dv > float(args.ref_blend_dv)):
+                    state["blend_t0"] = now
+                    state["blend_src"] = (_prev[0].copy(), _prev[1].copy(), _prev[2].copy())
+                    state["blend_n"] = int(state.get("blend_n", 0)) + 1
+                if state.get("blend_t0") is not None:
+                    _tau = now - state["blend_t0"]
+                    _T = max(1e-3, float(args.ref_blend_s))
+                    _w = min(1.0, max(0.0, _tau / _T))
+                    _w = _w * _w * (3.0 - 2.0 * _w)
+                    _sp, _sv, _sa = state["blend_src"]
+                    _dtb = max(0.0, _tau)
+                    _pe = _sp + _sv * _dtb + 0.5 * _sa * _dtb * _dtb
+                    _ve = _sv + _sa * _dtb
+                    p_pub = (1.0 - _w) * _pe + _w * _pp2
+                    v_pub = (1.0 - _w) * _ve + _w * np.asarray(v_pub, float)
+                    a_pub = (1.0 - _w) * _sa + _w * np.asarray(a_pub, float)
+                    state["_v_after_blend"] = float(np.linalg.norm(np.asarray(v_pub, float)[:2]))
+                    if _w >= 1.0:
+                        state["blend_t0"] = None
+            state["out_prev"] = (np.asarray(p_pub, float).copy(),
+                                 np.asarray(v_pub, float).copy(),
+                                 np.asarray(a_pub, float).copy())
         m = CmdMsg()
         m.header.stamp = node.get_clock().now().to_msg()
         m.header.frame_id = s.frame_id

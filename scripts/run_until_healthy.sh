@@ -189,7 +189,7 @@ for i in $(seq 1 "$ATTEMPTS"); do
 --ref-gov-min-mps ${REF_GOV_MIN:-0} --ref-gov-plan-feed ${REF_GOV_PLAN_FEED:-0} --ref-gov-plan-feed-ks ${REF_GOV_PLAN_FEED_KS:-4.0} \
 --ref-along-floor ${REF_ALONG_FLOOR:-0.0} --ref-catchup-mps ${REF_CATCHUP_MPS:-0.5} --ref-lead-s ${REF_LEAD_S:-0.0} \
 --clr-gov-margin ${CLR_GOV_MARGIN:-0} --clr-gov-look-m ${CLR_GOV_LOOK_M:-0.40} \
---ref-v-slew ${REF_V_SLEW:-0} --ref-z-offset-m ${REF_Z_OFFSET_M:-0} \
+--ref-v-slew ${REF_V_SLEW:-0} --ref-blend-s ${REF_BLEND_S:-0} --ref-blend-dp ${REF_BLEND_DP:-0.40} --ref-blend-dv ${REF_BLEND_DV:-0.35} --ref-z-offset-m ${REF_Z_OFFSET_M:-0} \
 --plan-debug ${PLAN_DEBUG:-0} --leg-debug ${LEG_DEBUG:-0} \
 --stale-s ${REF_STALE_S:-1.0} \
 --stale-resend-s ${STALE_RESEND_S:-0.8} --stale-resend-gap-s ${STALE_RESEND_GAP_S:-0.8} --stale-resend-max ${STALE_RESEND_MAX:-5} --stale-fail-s ${REF_STALE_FAIL_S:-3.0} \

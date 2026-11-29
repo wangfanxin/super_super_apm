@@ -3966,3 +3966,35 @@ world=bench_open，`BRIDGE_FIELDS=posvelacc`，起飞后起钟（bench_source `-
 - 实测 mission 参考在 handover/commit 处速度阶跃最大 0.16 m/s per 10 ms（≈16 m/s² 瞬时），
   而机体倾斜上限 55° ⇒ g·tan55°≈14 m/s²；**瞬时需求超物理上限**，任何 PID/FF 都追不上；
 - 因此下一步还要做边界连续化（cross-fade/限 jerk），与机体 FF 不冲突。
+
+## 172. 参考连续化（cross-fade）A/B 与机体 FF mission 验证（round 167–175）
+
+### 172.1 实现（薄层，env 开关默认关）
+- `--ref-blend-s`（默认 0）+ `--ref-blend-dp 0.40 m` / `--ref-blend-dv 0.35 m/s`：在发布前比较当前参考与上一拍
+  输出，位置/速度跳变超阈值即触发；触发后把**旧参考按恒加速外推**，在 `ref_blend_s` 秒内用 smoothstep
+  与**新参考**的 p/v/a 交叉淡入（smoothstep，w=1 后结束）。
+- 这是**参考连续性**，不是降低规划器边界：规划器自己的 max_vel/max_acc 完全不变。
+
+### 172.2 pos-only + blend（最安全臂）
+| 趟 | H6 | 验收行 | W4 | Q2 | exec p50/p90 | corner p90 |
+|---|---|---|---|---|---|---|
+| bl1b | PASS | **全过** | CLEAR | **−0.025** | 0.055/0.122 | 0.162 |
+| bl1c | PASS | **全过** | CLEAR | **−0.052** | 0.055/0.112 | **0.128** |
+- 连续两趟有效且全行通过（起点 baseline clr2a：0.061/0.134、corner 0.170、Q2 −0.028）；
+- bl1a/bl2a 无效（起飞被拒的偶发启动 flake，不计证据）。
+
+### 172.3 posvelacc 相关（连续性前/后）
+- posvelacc + FF0.3（**无 blend**，pc3b）：exec p90 0.118、corner 0.189，但**真值速度冲到 17.54 m/s** →
+  W4 CONTACT、Q2 −0.157（参考阶跃被 FEED 直接放大，佐证 16 m/s² 阶跃 > 机体 14 m/s² 上限）；
+- posvelacc + FF0.3 + blend0.25（pb1a）：exec p90 0.118、corner 0.133、**vmax 3.11**（尖峰消除），
+  但一次 TRACK 外冲 27.4 cm（cmd 到柱面仍有 0.271 m）→ W4 CONTACT；pb1b H6 失效。
+- pos-only + FF0.3（ff2a）：corner 0.212（比基线差）→ FF 无 posvelacc 时不要开。
+
+### 172.4 LIO 速度源 A/B（`--lio-vel-topic /lio/imu/odom`）
+- vs1a：起飞被拒（无效）；vs1b：起飞后 **EKF 发散**（H5：tap 10.57 m vs FCU 6.71 m）→ **回退默认 `/lio/odom`**；
+- 结论：/lio/imu/odom 的 twist 与该接口期望的坐标系/时基不一致，不能直接替换；需显式转换验证后再试。
+- IMU 到达年龄 probe（`LIO_IMU t=... stamp=...`）已加入并编译，日志采样尚不足以算绝对年龄（后续改绝对时钟）。
+
+### 172.5 现在的位置
+- 参考连续化单独使用 = 当前最干净：两趟连续有效、全行通过、W4 CLEAR、Q2 −0.025/−0.052；
+- 下一步：blend 0.35（在飞）与 pos-only + blend + FF0.15 的 A/B；目标 corner/整趟 exec p90 ≤0.1。
