@@ -3892,3 +3892,26 @@ ROG-Map 命中更新新增 `raycasting/hit_dilation_cells`（默认 0）：每�
 - 20 Hz/40 Hz 实验只作为“时间偏移随扫描周期变化”的机制诊断，**不作为可采纳方案**；
 - 20 Hz 实验里 scan20c 的 Q2 PASS(+0.008) 仍记录在案，但真实传感器条件下需用 10 Hz 重新达成；
 - 下一步转向：Super-LIO 双输出（100 Hz 与 10 Hz 两路）的选择/时间对齐，检查 100 Hz 输出是否需要改进后才能用。
+
+## 169. round 121–136：当前最佳 clr2a；净空保护按 owner 要求移除；跟踪/LIO 误差分解
+
+### 169.1 当前最佳有效趟 = clr2a-01-01（1 圈，新默认图）
+- 世界：`forest_hex12.yaml` 墙 ±14 + 522 根随机 yaw 方柱（M1，seed 20261129，0–90°），10 Hz 真实雷达，10k 点；
+- 链路/参数：NAV/WIRE=100、LAPS=1、CORNER_SPEED=0.45、`_c30b`（inflation_step 3、robot_r 0.18）、defer、governor 12/8/0/1/4、washout 2.0/0.15；
+- 结果：H6 PASS（p50 14.5 ms / MAX 49.4 ms）、**全部验收行通过**、W4 **CLEAR（+0.072 m）**、**Q2 −0.028 m**（gate −0.020，差 8 mm）、body-edge 负采样 0.6%；
+- 全套图：`docs/evidence/final/sheet-clr2a.png` 及同名单图（topdown/planexec/clearance/ts/velocity/rest2rest/handover/lowspeed/corner）。
+
+### 169.2 净空保护（REF-CLR）按 owner 要求移除
+- 结论：`--ref-clr-m` 实验补丁已从薄层与启动脚本回退（static PASS），默认行为恢复；
+- 依据：规划层已有 inflation_step=3/robot_r=0.18，参考侧再加约束属实验性，owner 要求不做。
+
+### 169.3 跟踪误差分解（clr2a）
+- exec p50 0.061 / p90 0.134；loc p90 0.086；trk p90 0.184；LIO p50 0.028 / p90 0.078 / **p95 0.086**；yaw p50 0.16° / **p95 0.48°**；
+- 工况：直腿 p90 **0.102**、角点 p90 **0.170**、低速 p90 0.184、巡航 p90 0.122；
+- exec 尖峰（p98≥0.196）全部在低速/角点（尖峰处 cmd 速度中位 0.66 vs 正常 1.25 m/s）；参考速度每 10 ms 变化 p99 0.08 / max 0.16 m/s；事件：HANDOVER-DECIDE 43、COMMIT 596、rest2rest 9；
+- 结论：**参考 v/a 不连续 + 低速动力学是 exec 尖峰主因**；LIO 尾部（yaw p95 0.48°≈10 m 上 8 cm）+10–15 ms 固定时基偏移是定位尾部主因（LIO p50 0.028 已与真机 0.03 同级）。
+
+### 169.4 下一步（owner 恢复目标后）
+1. 参考 v/a 连续性整形（handover/commit 限加速度/jerk）→ 角点与整趟 exec p90 ≤0.1；
+2. LIO 尾部：时基补偿 + 内部参数（filter_rate/hash vox/quit_eps/IMU 噪声/外参）+10k→20k 点 → LIO p95≤0.05；
+3. 仍不足才动控制器（固定参考回放）；corner 速度保持 0.45 不再降。
