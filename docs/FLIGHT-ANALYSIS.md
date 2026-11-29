@@ -3870,3 +3870,19 @@ ROG-Map 命中更新新增 `raycasting/hit_dilation_cells`（默认 0）：每�
 
 ### 166.3 LIO 频率现状
 - lio.csv 输出率 **200 Hz**（LIO odom 外推）；雷达扫描 10 Hz；`sensor.filter_rate: 1` 的实际语义仍需读 Super-LIO 源确认（install 目录无源码，需找源码树）。
+
+## 167. round 45–46：LIO 输入扫描率 10→20 Hz（新默认世界 墙±14 + CORNER_SPEED=0.6）——首个 Q2 PASS
+
+| 趟（20Hz） | H6 | LIO p95 | yaw p95 | exec p90 | W4 | Q2 | 行 |
+|---|---|---|---|---|---|---|---|
+| 10Hz 对照 base14a | ✅ | 0.090 | 0.58° | 0.138 | CONTACT | −0.142 | W4 |
+| scan20a | ✅ 31.1ms | 0.084 | 0.47° | 0.131 | CONTACT | −0.170 | W4 |
+| scan20b2 | ✅ 44.2ms | 0.092 | 0.57° | 0.177 | CONTACT | −0.151 | W4 |
+| **scan20c** | ✅ 32.8ms | 0.087 | 0.47° | **0.120** | **CLEAR** | **+0.008 ✅ PASS** | **15/15** |
+| scan20d | ✅ 28.6ms | 0.079 | 0.43° | 0.144 | CONTACT | −0.187 | W1/W1b/W4 |
+| scan20e | ✅ 27.2ms | 0.097 | 0.54° | 0.129 | CONTACT | −0.107 | W4 |
+
+- **20 Hz 使 yaw p95 0.58°→0.43–0.57°、LIO p95 0.079–0.097**（略优于 10Hz），H6 全部通过（27.2–44.2 ms）；
+- **scan20c：15/15、W4 CLEAR、Q2 +0.008 → 首次通过 Q2 gate**；
+- 但 5 趟只有 1 趟 Q2 过、4 趟 W4 接触 → **重复性未达标**，需要更多有效趟确认；
+- 20 Hz 已设为默认（`sensor.scan_rate_hz`），check_frozen 指纹已同步。
