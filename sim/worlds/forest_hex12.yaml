@@ -18,8 +18,8 @@ arena:
   floor_z: 0.0
   ceiling_z: 4.5
   walls:
-    x: [-12.5, 12.5]
-    y: [-12.5, 12.5]
+    x: [-14.0, 14.0]
+    y: [-14.0, 14.0]
 sensor:
   frame: mid360_link
   mount: {x: 0.05, y: 0.0, z: 0.1, roll: 0.0, pitch: 45.0, yaw: 0.0}

@@ -23,7 +23,7 @@ import yaml
 
 # ---- the frozen fingerprint of the round-88 map --------------------------------------------------
 FROZEN = {
-    "sha256": "d30918efed8d5c47e5b2f076ee5eb3f201265be463c86b32f292d6738048beda",
+    "sha256": "a1c54b7fa588325f3856f3e086b880efa59918f4672e7176155b7a96909971de",
     "bytes": 33307,
     "pillars": 522,
     "laps": 3,
@@ -38,10 +38,10 @@ FROZEN = {
                 (5.0, -8.660254038)],
     "keepout_cells": 54,
     "keepout_neigh": 1,
-    "arena_m": 12.5,
+    "arena_m": 14.0,
     "generator": "--pitch 1.0 --cols 12 --r 0.1 --radius 10.0 --laps 3 --z 2.0 --z-split 2.1 "
                  "--seed 20240521 --overlap-m 0.02 --pad-clear 0.35 --keepout-wp 1 "
-                 "--keepout-neigh 1 --arena-m 12.5",
+                 "--keepout-neigh 1 --arena-m 14.0",
 }
 
 ap = argparse.ArgumentParser()
@@ -104,7 +104,7 @@ row(n_bad == 0, "空格里确实没有柱子", "54 格里 %d 格有柱" % n_bad)
 
 walls = ((w.get("arena") or {}).get("walls") or {})
 wx = walls.get("x") or [0, 0]
-row(all(abs(abs(float(v)) - FROZEN["arena_m"]) < 1e-9 for v in wx), "场地墙 ±12.5 m",
+row(all(abs(abs(float(v)) - FROZEN["arena_m"]) < 1e-9 for v in wx), "场地墙 ±14.0 m",
     "x %s" % (walls.get("x"),))
 
 hdr = io.open(a.world, encoding="utf-8").readline()
