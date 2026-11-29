@@ -176,6 +176,21 @@ export GEOFENCE_M=${GEOFENCE_M:-13.0}
 #   实测见 §89（规划器 2.5 + 这里 1.5 = 完全没有提速）。依据：18 趟前沿，1.35 是唯一
 #   "W2 过 1.40 且 W4 自己转正"的点（W6 0.298、W4 2/3 CLEAR、2/3 趟 14/0）。详见 §106/§107/§110/§112。
 export REF_MAX_MPS=${REF_MAX_MPS:-1.35}
+# ★ RESTORED round 33: canonical reference-shaping defaults (cleanup2 dropped these while deleting the
+#   governor itself; they were ACTIVE in every good baseline sortie — traj.log "ref shaping: gov_kp=12.00…").
+export REF_GOV_KP=${REF_GOV_KP:-12.0}
+export REF_GOV_ACC=${REF_GOV_ACC:-8.0}
+export REF_GOV_DEC=${REF_GOV_DEC:-0.0}
+export REF_GOV_ALONG=${REF_GOV_ALONG:-1}
+export REF_GOV_KS=${REF_GOV_KS:-4.0}
+export REF_GOV_MAXLAG=${REF_GOV_MAXLAG:-0.0}
+export REF_ALONG_FLOOR=${REF_ALONG_FLOOR:-0.0}
+export REF_CATCHUP_MPS=${REF_CATCHUP_MPS:-0.5}
+export REF_LEAD_S=${REF_LEAD_S:-0.0}
+export REF_LEAD_TURN_RAD_S=${REF_LEAD_TURN_RAD_S:-1.5}
+export REF_LP_TAU=${REF_LP_TAU:-0.0}
+export REF_FF_ACC_MAX=${REF_FF_ACC_MAX:-$FF_A}
+export GOAL_LOOKAHEAD_M=${GOAL_LOOKAHEAD_M:-0}
 # PHASE 1 (round 24): record the UNPATCHED truth stream (MAVLink SIM_STATE, msg 108) next to the tap,
 # so scripts/compare_truth.py can measure the clock map before the tap leaves the flight path.
 export SIM_STATE=${SIM_STATE:-1}
