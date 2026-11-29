@@ -3886,3 +3886,9 @@ ROG-Map 命中更新新增 `raycasting/hit_dilation_cells`（默认 0）：每�
 - **scan20c：15/15、W4 CLEAR、Q2 +0.008 → 首次通过 Q2 gate**；
 - 但 5 趟只有 1 趟 Q2 过、4 趟 W4 接触 → **重复性未达标**，需要更多有效趟确认；
 - 20 Hz 已设为默认（`sensor.scan_rate_hz`），check_frozen 指纹已同步。
+
+## 168. 更正：LiDAR 扫描率必须保持 10 Hz（真实雷达限制）；20/40 Hz 仅诊断
+- owner 明确指出：真实雷达只有 10 Hz，扫描率不能改。已把默认世界 `sensor.scan_rate_hz` 恢复为 **10.0**，check_frozen PASS；
+- 20 Hz/40 Hz 实验只作为“时间偏移随扫描周期变化”的机制诊断，**不作为可采纳方案**；
+- 20 Hz 实验里 scan20c 的 Q2 PASS(+0.008) 仍记录在案，但真实传感器条件下需用 10 Hz 重新达成；
+- 下一步转向：Super-LIO 双输出（100 Hz 与 10 Hz 两路）的选择/时间对齐，检查 100 Hz 输出是否需要改进后才能用。

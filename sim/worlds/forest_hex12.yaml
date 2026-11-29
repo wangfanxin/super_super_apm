@@ -24,7 +24,7 @@ sensor:
   frame: mid360_link
   mount: {x: 0.05, y: 0.0, z: 0.1, roll: 0.0, pitch: 45.0, yaw: 0.0}
   pattern_file: mid360_pattern.csv
-  scan_rate_hz: 20.0
+  scan_rate_hz: 10.0
   points_per_scan: 20000
   range_min: 0.1
   range_max: 40.0
