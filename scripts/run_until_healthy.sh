@@ -184,6 +184,10 @@ for i in $(seq 1 "$ATTEMPTS"); do
 --corner-speed-list "${CORNER_SPEED_LIST:-${CORNER_SPEED:-2.0}}" \
 --ref-no-retract ${REF_NO_RETRACT:-0} \
 --ref-washout-tau ${REF_WASHOUT_TAU:-0} --ref-washout-vmax ${REF_WASHOUT_VMAX:-0.15} \
+--ref-gov-kp ${REF_GOV_KP:-12.0} --ref-gov-acc ${REF_GOV_ACC:-8.0} --ref-gov-dec ${REF_GOV_DEC:-0.0} \
+--ref-gov-along ${REF_GOV_ALONG:-1} --ref-gov-ks ${REF_GOV_KS:-4.0} --ref-gov-maxlag ${REF_GOV_MAXLAG:-0} \
+--ref-gov-min-mps ${REF_GOV_MIN:-0} --ref-gov-plan-feed ${REF_GOV_PLAN_FEED:-0} --ref-gov-plan-feed-ks ${REF_GOV_PLAN_FEED_KS:-4.0} \
+--ref-along-floor ${REF_ALONG_FLOOR:-0.0} --ref-catchup-mps ${REF_CATCHUP_MPS:-0.5} --ref-lead-s ${REF_LEAD_S:-0.0} \
 --ref-v-slew ${REF_V_SLEW:-0} --ref-z-offset-m ${REF_Z_OFFSET_M:-0} \
 --plan-debug ${PLAN_DEBUG:-0} --leg-debug ${LEG_DEBUG:-0} \
 --stale-s ${REF_STALE_S:-1.0} \
