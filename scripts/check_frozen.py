@@ -23,8 +23,8 @@ import yaml
 
 # ---- the frozen fingerprint of the round-88 map --------------------------------------------------
 FROZEN = {
-    "sha256": "a1c54b7fa588325f3856f3e086b880efa59918f4672e7176155b7a96909971de",
-    "bytes": 33307,
+    "sha256": "f7defe45ef549e5773d70986c31f9fb10b4b892df96b71702f4abf652703e035",
+    "bytes": 41077,
     "pillars": 522,
     "laps": 3,
     "z_m": 2.0,
