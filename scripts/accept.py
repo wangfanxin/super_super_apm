@@ -722,6 +722,9 @@ def main():
             pw = np.array([[p["x"], p["y"], p["r"]] for p in pil], float)
             pz0 = np.array([p.get("z0", 0.0) for p in pil], float)
             pz1 = np.array([p.get("z1", 4.2) for p in pil], float)
+            # M1 feature worlds: a square section may carry an explicit yaw (`yaw_deg`); 0 = old formula.
+            pyaw = np.radians(np.array([float(p.get("yaw_deg", 0.0) or 0.0) for p in pil], float))
+            pc, ps = np.cos(pyaw)[None, :], np.sin(pyaw)[None, :]
             # FULL-RATE clearance (2026-11-28 review P0): the old code sampled every 5th truth point
             # (25 ms), which hid a real graze (177b: subsampled +0.006 m, full rate -0.00025 m).  W4 is a
             # safety row, so it must not depend on the sampling stride.  Chunked so memory stays small.
@@ -732,8 +735,12 @@ def main():
                 _e, _n, _u = kE[_s:_s + _chunk], kN[_s:_s + _chunk], kU[_s:_s + _chunk]
                 _dc = np.hypot(_e[:, None] - pw[None, :, 0], _n[:, None] - pw[None, :, 1]) - pw[None, :, 2]
                 if args.body == "box":
-                    _dx = np.abs(_e[:, None] - pw[None, :, 0]) - pw[None, :, 2]
-                    _dy = np.abs(_n[:, None] - pw[None, :, 1]) - pw[None, :, 2]
+                    _px = _e[:, None] - pw[None, :, 0]
+                    _py = _n[:, None] - pw[None, :, 1]
+                    _lx = pc * _px + ps * _py
+                    _ly = -ps * _px + pc * _py
+                    _dx = np.abs(_lx) - pw[None, :, 2]
+                    _dy = np.abs(_ly) - pw[None, :, 2]
                     _db = np.where((_dx <= 0) & (_dy <= 0), np.maximum(_dx, _dy),
                                    np.hypot(np.maximum(_dx, 0.0), np.maximum(_dy, 0.0)))
                     _on = ((_u[:, None] < args.z_split) & (_u[:, None] >= pz0[None, :] - 1e-9)

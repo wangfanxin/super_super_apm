@@ -433,7 +433,10 @@ def cast(origin: np.ndarray, R: np.ndarray, rays: np.ndarray, world: World, *,
     else:
         best_t = _cast_trunks(o, d, world.trunks, world.z_split, best_t, prune)
     if len(getattr(world, "obbs", ())) > 0:                 # M1: yawed square sections
-        best_t = _cast_obbs(o, d, world.obbs, best_t)
+        if flat:
+            best_t = _cast_obbs_flat(o, d, world.obbs, best_t)
+        else:
+            best_t = _cast_obbs(o, d, world.obbs, best_t)
 
     good = np.isfinite(best_t) & (best_t >= rmin) & (best_t <= rmax)
     t = best_t[good].astype(np.float64)
@@ -845,6 +848,120 @@ def _cast_trunks_flat(o, d, trunks, z_split, best_t):
     srt = np.argsort(rh, kind="stable")
     rh = rh[srt]
     th = th[srt]
+    first = np.flatnonzero(np.r_[True, rh[1:] != rh[:-1]])
+    mins = np.minimum.reduceat(th, first)
+    rr_idx = rh[first]
+    better = mins < best_t[rr_idx]
+    best_t[rr_idx[better]] = mins[better]
+    return best_t
+
+
+def _cast_obbs_flat(o, d, obbs, best_t):
+    """M1 flat caster: yawed square sections as one flattened (box, ray) pair list.
+
+    Same construction as _cast_trunks_flat (azimuth windows -> pair list -> one vectorised pass ->
+    per-ray min via sort/reduceat), because the per-box Python loop (_cast_obbs) measured 75 -> 273 ms
+    on the 522-trunk world while the flat trunk caster is ~10.7 ms per scan.  The only extra maths here
+    is rotating each pair's origin/direction into the box frame by -yaw before the 3-axis slab test.
+    """
+    o = np.asarray(o, dtype=np.float32)
+    d = np.asarray(d, dtype=np.float32)
+    best_t = np.asarray(best_t, dtype=np.float32)
+    K = len(obbs)
+    if K == 0:
+        return best_t
+    obbs = np.asarray(obbs, dtype=np.float32)
+    n = len(d)
+    cx, cy, hh, yaw, z0, z1 = (obbs[:, i] for i in range(6))
+    Rmax = hh * np.float32(np.sqrt(2.0))
+
+    az = np.arctan2(d[:, 1], d[:, 0])
+    order = np.argsort(az)
+    azs = az[order]
+    ox_m = float(o[:, 0].mean())
+    oy_m = float(o[:, 1].mean())
+    spread = float(np.max(np.hypot(o[:, 0] - ox_m, o[:, 1] - oy_m))) if n > 1 else 0.0
+    dist = np.hypot(cx - ox_m, cy - oy_m)
+    near = dist - spread
+    ratio = np.clip((Rmax + spread) / np.maximum(near, np.float32(1e-6)), -1.0, 1.0)
+    alpha = np.where(near <= Rmax + spread + 1e-6, np.float32(np.pi), np.arcsin(ratio))
+    azc = np.arctan2(cy - oy_m, cx - ox_m)
+    TWO_PI = np.float32(2.0 * np.pi)
+    lo = azc - alpha
+    hi = azc + alpha
+    kk = np.floor((lo + np.pi) / TWO_PI)
+    lo = lo - TWO_PI * kk
+    hi = hi - TWO_PI * kk
+    full = alpha >= np.float32(np.pi) - np.float32(1e-9)
+    wrap = (~full) & (hi > np.float32(np.pi))
+    simple = (~full) & (~wrap)
+    g_bx, g_a, g_b = [], [], []
+    if simple.any():
+        i0 = np.searchsorted(azs, lo[simple], side="left")
+        i1 = np.searchsorted(azs, hi[simple], side="right")
+        g_bx.append(np.flatnonzero(simple)); g_a.append(i0); g_b.append(i1)
+    if wrap.any():
+        w = np.flatnonzero(wrap)
+        i0 = np.searchsorted(azs, lo[wrap], side="left")
+        g_bx.append(w); g_a.append(i0); g_b.append(np.full(len(w), n, dtype=np.int64))
+        j1 = np.searchsorted(azs, hi[wrap] - TWO_PI, side="right")
+        g_bx.append(w); g_a.append(np.zeros(len(w), dtype=np.int64)); g_b.append(j1)
+    if full.any():
+        f = np.flatnonzero(full)
+        g_bx.append(f); g_a.append(np.zeros(len(f), dtype=np.int64)); g_b.append(np.full(len(f), n, dtype=np.int64))
+    if not g_bx:
+        return best_t
+    bx_rng = np.concatenate(g_bx).astype(np.int64)
+    a_rng = np.concatenate(g_a).astype(np.int64)
+    b_rng = np.concatenate(g_b).astype(np.int64)
+    counts = np.maximum(b_rng - a_rng, 0)
+    total = int(counts.sum())
+    if total == 0:
+        return best_t
+    bk = np.repeat(bx_rng, counts)
+    starts = np.repeat(a_rng, counts)
+    ends = np.cumsum(counts)
+    offs = np.arange(total, dtype=np.int64) - np.repeat(ends - counts, counts)
+    pos = starts + offs
+    rid = order[pos]
+
+    cxp = cx[bk]; cyp = cy[bk]; hp = hh[bk]; yp = yaw[bk]
+    z0p = z0[bk]; z1p = z1[bk]
+    c = np.cos(yp); sn = np.sin(yp)
+    ox = o[rid, 0] - cxp
+    oy = o[rid, 1] - cyp
+    oz = o[rid, 2]
+    dx = d[rid, 0]; dy = d[rid, 1]; dz = d[rid, 2]
+    lox = c * ox + sn * oy
+    loy = -sn * ox + c * oy
+    ldx = c * dx + sn * dy
+    ldy = -sn * dx + c * dy
+    INF = np.float32(np.inf)
+    tlo = np.full(total, -INF, dtype=np.float32)
+    thi = np.full(total, INF, dtype=np.float32)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for oh, dh, lo_, hi_ in (
+                (lox, ldx, -hp, hp),
+                (loy, ldy, -hp, hp),
+                (oz, dz, z0p, z1p)):
+            ta = (lo_ - oh) / dh
+            tb = (hi_ - oh) / dh
+            a_lo = np.minimum(ta, tb)
+            a_hi = np.maximum(ta, tb)
+            par = np.abs(dh) < np.float32(1e-12)
+            inside = (oh >= lo_) & (oh <= hi_)
+            a_lo = np.where(par, np.where(inside, -INF, INF), a_lo)
+            a_hi = np.where(par, np.where(inside, INF, -INF), a_hi)
+            tlo = np.maximum(tlo, a_lo)
+            thi = np.minimum(thi, a_hi)
+    t = np.where(tlo > np.float32(0.0), tlo, thi)
+    ok = (thi >= tlo) & (thi > np.float32(0.0)) & (t > np.float32(0.0))
+    if not ok.any():
+        return best_t
+    rh = rid[ok]
+    th = np.minimum(t[ok], best_t[rh]) if False else t[ok]
+    srt = np.argsort(rh, kind="stable")
+    rh = rh[srt]; th = th[srt]
     first = np.flatnonzero(np.r_[True, rh[1:] != rh[:-1]])
     mins = np.minimum.reduceat(th, first)
     rr_idx = rh[first]

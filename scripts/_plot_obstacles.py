@@ -69,17 +69,25 @@ def surface_dist(xy, pillars, z, z_split=2.1):
     xy = np.asarray(xy, float)
     P = np.array([[float(p["x"]), float(p["y"])] for p in pillars], float)
     R = np.array([float(p.get("r", 0.1)) for p in pillars], float)
+    # M1 feature worlds: a pillar may carry an explicit square-section yaw (`yaw_deg`).  yaw = 0 is
+    # bit-for-bit the old axis-aligned formula.
+    Y = np.array([np.radians(float(p.get("yaw_deg", 0.0) or 0.0)) for p in pillars], float)
+    cY, sY = np.cos(Y), np.sin(Y)
     single = xy.ndim == 1
     Q = xy[None, :] if single else xy
     zz = np.asarray(z, float)
     d = np.empty((len(Q), len(P)))
     for k, q in enumerate(Q):
         zk = float(zz) if zz.ndim == 0 else float(zz[k])
-        dx = np.abs(q[0] - P[:, 0]) - R
-        dy = np.abs(q[1] - P[:, 1]) - R
+        px = q[0] - P[:, 0]
+        py = q[1] - P[:, 1]
+        lx = cY * px + sY * py
+        ly = -sY * px + cY * py
+        dx = np.abs(lx) - R
+        dy = np.abs(ly) - R
         inside = (dx <= 0) & (dy <= 0)
         box = np.where(inside, np.maximum(dx, dy), np.hypot(np.maximum(dx, 0.0), np.maximum(dy, 0.0)))
-        r_cyl = np.hypot(q[0] - P[:, 0], q[1] - P[:, 1]) - R
+        r_cyl = np.hypot(px, py) - R
         d[k] = np.where(zk < z_split, box, r_cyl)
     out = d.min(axis=1)
     return float(out[0]) if single else out
@@ -132,9 +140,17 @@ def draw_obstacles(ax, pillars, z, *, robot_r=0.10, inflation=0.20, z_split=2.1,
         return None, None, []
     P = np.array([[float(p["x"]), float(p["y"])] for p in pillars], float)
     R = np.array([float(p.get("r", 0.1)) for p in pillars], float)
+    Y = np.array([np.radians(float(p.get("yaw_deg", 0.0) or 0.0)) for p in pillars], float)
     for k in range(len(P)):
-        ax.add_patch(Rectangle((P[k, 0] - R[k], P[k, 1] - R[k]), 2 * R[k], 2 * R[k],
-                               facecolor=box_color, edgecolor="none", alpha=0.85, zorder=zorder))
+        if abs(Y[k]) < 1e-12:
+            ax.add_patch(Rectangle((P[k, 0] - R[k], P[k, 1] - R[k]), 2 * R[k], 2 * R[k],
+                                   facecolor=box_color, edgecolor="none", alpha=0.85, zorder=zorder))
+        else:
+            c, sn = np.cos(Y[k]), np.sin(Y[k])
+            cor = np.array([[-R[k], -R[k]], [R[k], -R[k]], [R[k], R[k]], [-R[k], R[k]]])
+            cor = cor @ np.array([[c, sn], [-sn, c]]) + P[k]
+            ax.add_patch(Polygon(cor, closed=True, facecolor=box_color, edgecolor="none",
+                                 alpha=0.85, zorder=zorder))
     if path_xy is not None and len(path_xy) > 1:
         Q = np.asarray(path_xy, float)
         near = np.zeros(len(P), bool)
@@ -145,11 +161,17 @@ def draw_obstacles(ax, pillars, z, *, robot_r=0.10, inflation=0.20, z_split=2.1,
     if draw_rings:
         for k in np.where(near)[0]:
             x, y, r = P[k, 0], P[k, 1], R[k]
+            def _rot_ring(pad):
+                rr = minkowski_ring(0.0, 0.0, r, pad, n_arc=n_arc)
+                if abs(Y[k]) > 1e-12:
+                    c, sn = np.cos(Y[k]), np.sin(Y[k])
+                    rr = rr @ np.array([[c, sn], [-sn, c]])
+                return rr + np.array([x, y])
             if inflation > 0:
-                ring = minkowski_ring(x, y, r, robot_r + inflation, n_arc=n_arc)
+                ring = _rot_ring(robot_r + inflation)
                 ax.add_patch(Polygon(ring, closed=True, facecolor="none", edgecolor=C_INFL_RING,
                                      lw=lw * 0.9, ls=(0, (1, 3)), alpha=0.75, zorder=zorder + 1))
-            ring = minkowski_ring(x, y, r, robot_r, n_arc=n_arc)
+            ring = _rot_ring(robot_r)
             ax.add_patch(Polygon(ring, closed=True, facecolor="none", edgecolor=C_BODY_RING,
                                  lw=lw, ls=(0, (3, 2)), alpha=0.95, zorder=zorder + 1))
     handles = []
