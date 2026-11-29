@@ -3915,3 +3915,20 @@ ROG-Map 命中更新新增 `raycasting/hit_dilation_cells`（默认 0）：每�
 1. 参考 v/a 连续性整形（handover/commit 限加速度/jerk）→ 角点与整趟 exec p90 ≤0.1；
 2. LIO 尾部：时基补偿 + 内部参数（filter_rate/hash vox/quit_eps/IMU 噪声/外参）+10k→20k 点 → LIO p95≤0.05；
 3. 仍不足才动控制器（固定参考回放）；corner 速度保持 0.45 不再降。
+
+## 170. REF_V_SLEW 实验结论（round 137–152）：不可重复，不采用；改能力导向
+
+- vsl1a（REF_V_SLEW=2.0）：H6 PASS、全行通过、W4 CLEAR、Q2 −0.032、exec p50/p90 0.052/0.105、角点 0.128/直腿 0.095；
+- vsl2b（同 2.0）：H6 PASS、全行通过、W4 CLEAR、**Q2 −0.020（贴 gate）**，但 exec p50/p90 0.056/0.129、角点 0.175（与 vsl1a 差异大）；
+- vsl3a（3.0）：H6 PASS、W4 CONTACT、Q2 −0.158、exec p90 0.110、角点 0.128 → 无更好，且退化 W4。
+- 结论：**v-slew 效果不可重复**；符合 owner 批评（硬调参、不利高速）。保留为“参考不连续是瞬态主因”的证据，不作为最终参数。
+
+### 能力侧验证（现有数据）
+- 按指令加速度分箱，exec p90 几乎不随 |a_cmd| 增长（clr2a 0.062→0.071；vsl1a 0.044→0.059，0.5→3 m/s²）；FCU 速度指令→响应滞后 +10 ms；
+- 飞控参数：ATC_ANGLE_MAX 55°（水平加速度上限 ≈14 m/s²）、ATC_ANG_P 10、ATC_RAT_* 0.16/0.16/0.005、MOT_THST_HOVER 0.39、MOT_THST_EXPO 0.65；
+- 1.35 m/s、R≈10 m 向心加速度仅 0.18 m/s² → 跟踪误差不是能力受限，而是参考在 handover/commit 处速度阶跃（max 0.16 m/s per 10 ms）。
+
+### 下一步（owner 恢复后）
+1. 固定参考回放实验（replay_source.py，不接规划器）测真实可跟踪 accel/jerk 上限与带宽；
+2. 参考 accel/jerk 由实测能力（留余量）导出、消除速度阶跃，再验证 1.35 角点/整趟 exec p90 ≤0.1；
+3. 高速档用同一能力模型检查 v²/R 与 jerk（2/4/6 m/s：0.4/1.6/3.6 m/s²），超限则改地图几何而不是硬调控制器。
