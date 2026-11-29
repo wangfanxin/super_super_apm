@@ -988,36 +988,10 @@ def main() -> int:
                     s.p[2] = min(max(float(s.p[2]), lo), hi)
                     clamped = True
                     state["z_hold_hits"] = state.get("z_hold_hits", 0) + 1
-            # ★★ 被限幅的那一拍，速度前馈要不要改成"限幅后的真实滑移速率"？默认**不改** ★★
-            #   理由是本轮实测出来的一个硬矛盾：
-            #     · 限幅只动位置、不动速度时，指令自相矛盾（位置以 6 m/s 前进、速度前馈写 0），
-            #       这确实是 missionA-pm-01 里看到的"落后 → 重新规划 → 再跳"的材料；
-            #     · 但改成 (p_new − p_prev)/dt 之后，**参考速度会超过规划器自己的上限**：
-            #       pv-01 用的是 max_vel 5.0 的配置，`setpoints.csv` 的参考峰值却是 6.00 m/s ——
-            #       那一拍的速度前馈正是 REF_MAX_MPS=6.0 的滑移速率。规划从没要过 6 m/s，是我加的。
-            #   而 W6 的残差是"滞后 × 速度"，参考峰值 4.96 的三次飞行残差 0.52~0.59（过线），
-            #   峰值 6.00 的三次是 0.72~0.82（不过）。所以这个改写只该作为实验开关，
-            #   默认保持 SUPER 自己的速度：`--ref-ff 1` 才改写。
-            if clamped and args.ref_ff:
-                v_eff = (s.p - state["last_pub"]) / max(dt, 1e-3)
-                s.v = v_eff
-                s.a = np.zeros(3)
         state["_v_after_clamp"] = float(np.linalg.norm(np.asarray(s.v, float)[:2]))
         # 记住**真的走出去的**方向：`--ref-no-retract` 用它判断"新参考是不是在后方"。
         # 只在实际前进了 >1 mm 时更新，所以悬停/冻结的那几拍不会把方向设成 0。
         prev_pub = state["last_pub"]
-        # ★★ 参考调速器：把参考变成一条自洽、连续的轨迹（`--ref-gov-kp > 0` 才启用）★★
-        #   位置限幅（上面的 cap）解决的是"参考别跳"，但它有个副作用：位置在以 5 m/s 滑动的那些拍里，
-        #   速度前馈仍然是 SUPER 那条轨迹自己的值 —— 两者方向和大小都不一致。飞控在
-        #   `BRIDGE_FIELDS=pos` 时忽略速度，这个矛盾是隐形的；一旦开了 `posvel`，飞控会把这个
-        #   自相矛盾的速度喂进它的加速度受限参考模型（shape_pos_vel_accel_xy）。实测 qa-01：
-        #   真值冲到 7.12 m/s（参考峰值只有 5.00）、高度到 3.58 m、路径 211 m —— 被推起来了。
-        #   调速器改成：状态 p_ref，每拍
-        #       v = clamp(v_super + kp*(p_super − p_ref), vmax)
-        #       p_ref += v * dt
-        #   位置和速度由同一个 v 产生，所以处处自洽、处处连续，速度天然有界。
-        #   注意它**每拍都要跑**：第一版把它写进了 `if nadv > 1e-3`（只在有位移的那拍更新），
-        #   那样静止的拍就不会收敛。
         adv = s.p - prev_pub if prev_pub is not None else np.zeros(3)
         nadv = float(np.linalg.norm(adv))
         if nadv > 1e-3:

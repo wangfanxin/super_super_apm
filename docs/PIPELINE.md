@@ -585,4 +585,7 @@ a   = 限幅(v - v_prev, ±a_max·dt)
   faithful/lead/low-pass/catchup/final-slew/handover-gate/retract-dr/no-fold、advance/dispatch-lookahead、
   goal-lead/goal-lookahead/corner-carry/yaw-gate）及其模块/脚本/测试/启动参数；
 - 配置目录只保留 `super_planner_hex_hs_cache.yaml`（基准）、`_c30b`（当前最佳）、`_audit`（诊断转储）；
-- 薄层单测 `--selftest`、`scripts/check_static.sh`、`tests/run_all.sh` 均通过。
+- 薄层单测 `--selftest`、`scripts/check_static.sh`、`tests/run_all.sh` 均通过；
+- 新增静态检查 `scripts/check_thin_args.py`：薄层读取的每个 `args.X` 必须在 argparse 中定义
+  （此前删除 `--ref-ff` 后残留 `args.ref_ff` 在 100 Hz 定时器里抛 AttributeError，导致起飞失败——
+  这类问题在 gate 期直接拦下）。已接入 `tests/run_all.sh`。
