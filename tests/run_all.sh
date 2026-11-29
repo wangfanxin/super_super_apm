@@ -36,7 +36,6 @@ step "sensor ray pattern (sim/pattern/mid360_pattern.csv)"
 bash scripts/check_pattern.sh || note_fail "check_pattern.sh (see sim/pattern/README.md)"
 
 step "unit tests"
-python3 scripts/test_ref_lp.py || note_fail "test_ref_lp.py"
 python3 scripts/archive/harness/test-stall-gate.py || note_fail "test-stall-gate.py"
 python3 tests/test_metrics.py || note_fail "test_metrics.py (S2 multi-scale / no-padding regression)"
 

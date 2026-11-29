@@ -87,7 +87,6 @@ export REF_NO_RETRACT=${REF_NO_RETRACT:-0}
 # shim for it (`EGO_REF_ACC_MAX`), not a flag.  Our reference IS a per-frame-limited slide, so its
 # (p, v) cannot be made continuous enough by any of the three variants tried.
 # The FLAG IS KEPT because the finding is worth reproducing: `BRIDGE_FIELDS=posvel bash
-# scripts/fly_governor.sh <tag>` re-runs the last of them.
 export BRIDGE_FIELDS=${BRIDGE_FIELDS:-pos}
 export REF_GOV_KP=${REF_GOV_KP:-0.0}
 export REF_GOV_ALONG=${REF_GOV_ALONG:-0}

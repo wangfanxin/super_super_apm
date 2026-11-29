@@ -67,16 +67,11 @@ import time
 
 import numpy as np
 
-# 参考低通（--ref-lp-tau，默认关）：与本文件同目录的纯 numpy 实现，便于单测
-# （scripts/test_ref_lp.py 直接 import 它，不需要 rclpy）。
-# ★ 必须先把本文件自己的目录放进 sys.path ★：spec_check.py 是用 importlib 按路径导入本模块的
-#   （它要调 world_tour() 核对航点），那种导入方式**不会**把本目录放进 sys.path —— 实测
-#   第 20 轮第一次这么做时 spec_check 报 `No module named 'ref_lp'`，静态闸门当场拒飞
-#   （`S0 两圈航线 ... No module named 'ref_lp'`）。闸门工作正常，修的是这里。
+# ★ 本文件自己的目录必须在 sys.path 里：spec_check.py 用 importlib 按路径导入本模块，
+#   那种导入方式不会把本目录放进 sys.path（见 docs/PIPELINE §9）。
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
-import ref_lp
 
 #: 前工程根目录（只为复用它的 common/planner 两个包；本文件不属于它）
 LIO_ROOT_DEFAULT = _DSH + "/bridge_nodes"
@@ -269,67 +264,6 @@ def main() -> int:
     ap.add_argument("--ref-no-retract", type=int, default=0,
                     help="1 = 参考**永不后退**：若新参考落在当前指令点的后方（沿当前前进方向的分量为负），"
                          "就保持当前指令点不动，直到新规划追上来。0=关（老行为）。")
-    ap.add_argument("--ref-final-slew", type=float, default=0.0,
-                    help=">0 = 在发布路径的**最后一层**统一做速度连续性：所有覆盖（hold/no-retract/governor）"
-                         "只产生期望速度，这里对 (p,v) 一起限幅（|dv| <= 该值*dt），绑定时用积分位置保持 p/v 自洽。"
-                         "这样交接处不会出现 1->0 m/s 的阶跃（实测该阶跃导致角点速度塌陷）。0=关。")
-    ap.add_argument("--ref-handover-gate", type=int, default=0,
-                    help="1 = 参考交接门：新参考落后于已发布点时**不切换**，继续发布上一拍参考（位置保持、"
-                         "速度保留最后非零值，最多 --ref-handover-gate-s 秒），等新参考追平再切换。"
-                         "目标：消掉角点 0.0-0.1 m/s 的短零速步，同时不制造假运动。0=关。")
-    ap.add_argument("--ref-handover-gate-s", type=float, default=0.6,
-                    help="交接门最长保持时间（s），超时后退回旧的冻结+零速行为。")
-    ap.add_argument("--ref-retract-dr-hold-s", type=float, default=0.4,
-                    help="--ref-retract-dr 时，retract 初期保持上一拍速度**不衰减**的最长时间（s）；"
-                         "超过后按 REF_V_SLEW 衰减。默认 0.4 s。")
-    ap.add_argument("--ref-retract-dr", type=int, default=0,
-                    help="1 = 当 --ref-no-retract 触发（新参考落到后方）时，不要冻结+零速，而是沿上一次"
-                         "前进方向继续滑行（速度按 REF_V_SLEW 衰减），从而保持速度连续、不在角点掉速。"
-                         "0=老行为（冻结位置并清零速度）。")
-    ap.add_argument("--ref-no-fold", type=int, default=0,
-                    help="1 = 参考路径**禁止掉头**：若这一拍发布的位移与上一拍方向夹角 >90°（折返），"
-                         "就把位移里“向后”的分量投影掉（只保留横向分量），并把速度前馈改成实际的 "
-                         "dp/dt。目标：交接处参考不折向（CUSP 5/趟 -> 0），角点不再速度塌陷。"
-                         "0=关（老行为）。")
-    ap.add_argument("--ref-gov-kp", type=float, default=0.0,
-                    help=">0 时启用参考调速器：把参考变成真正的一条轨迹（位置与速度自洽、处处连续），"
-                         "而不是每拍夹一下。状态 p_ref，每拍 v = clamp(v_super + kp*(p_super - p_ref), "
-                         "REF_MAX)，p_ref += v*dt，同时发 (p_ref, v)。这一项是为 BRIDGE_FIELDS=posvel "
-                         "准备的前提：实测 qa-01 在这种组合下真值冲到 7.12 m/s、高度到 3.58 m"
-                         "（飞控的加速度受限参考模型被自相矛盾的前馈推起来了）。"
-                         "kp 是收敛速率（1/s），kp=4 对应 0.25 s 时间常数。0=关（老行为）。")
-    ap.add_argument("--ref-gov-acc", type=float, default=0.0,
-                    help="参考调速器输出的加速度上限，m/s^2（0=不限）。这就是前馈钳位壳那一层："
-                         "ArduPilot 的 posvel 通道把 (p,v) 喂进一个加速度受限参考模型，前馈的一阶导"
-                         "（即加速度）跳变会把飞机踢出去 —— pz/qb 四次摔出围栏都是这个机制。"
-                         "限住 dv/dt 之后，前馈才既能用、又不会把参考模型推飞。"
-                         "只有 --ref-gov-kp>0 时才有意义。")
-    ap.add_argument("--ref-gov-along", type=int, default=0,
-                    help="1 = 调速器只做**沿航迹**调速（推荐）：每拍取 SUPER 自己的前进方向 u，"
-                         "只允许 p_ref 沿 u 前进（速度 = clamp(kp*(Δ·u), 0, vmax)），因此"
-                         "**横向偏差恒为 0、永不切角**；0 = 老的「朝规划点追」（一阶滤波，会切角）。"
-                         "实测依据：chase 模式在 kp=6 时滞后 v/kp=0.75 m 是纯横向的，指令净空 p1 掉到 "
-                         "0.084 m 而规划给了 0.325 m，于是接触；kp=20 时滞后只剩 0.22 m 但指令过于忠实、"
-                         "飞机跟不上（missionA-rp-01：W6 残差 0.84-1.11，时间基从 -0.85 s 缩到 -0.15 s，"
-                         "说明那 0.85 s 本来就是滤波器滞后）。沿航迹模式同时拿到不切角和跟得上。")
-    ap.add_argument("--ref-ff-gain", type=float, default=1.0,
-                    help="速度前馈的放大系数（0=完全不用前馈，1=原样）。实测前馈在这里会与位置环"
-                         "**叠加**：指令峰值 ≤4.50 m/s、真值峰值却是 6.18~7.31 m/s，而零延迟 "
-                         "|cmd−truth| 是 0.67~0.89 m（p90 1.1~1.7 m）—— 位置误差被位置环乘成一个速度"
-                         "修正，压在前馈之上。增益 0.5 就是「只借一半前馈」，用来判断超速是否这个叠加。")
-    ap.add_argument("--ref-along-floor", type=float, default=0.0,
-                    help="沿航迹模式下参考速度的下限，取规划速度的这个比例（0 = 关）。ke1-01-01 实测："
-                         "投影律每趟停 44 次（19 次贴角点），每次之后飞机冲到 2-3 m/s 再追。")
-    ap.add_argument("--ref-gov-dec", type=float, default=0.0,
-                    help="参考**减速**的加速度上限（m/s²，0 = 与 --ref-gov-acc 相同）。实测 plan 会在腿中间"
-                         "把速度掉到 0.2 m/s，参考一拍跟下去、飞机就冲过头；把下降沿限到 2.0 后同样的"
-                         "下降变成 0.6 s 的斜坡，而加速不受影响。")
-    ap.add_argument("--ref-catchup-mps", type=float, default=0.5,
-                    help="参考最多可以比规划自己快多少（m/s）。这是 ke2-01-01 那个'追缺口追到 6 m/s、"
-                         "飞出场地'的直接修复：参考只许追赶，不许超过它追的那条轨迹太多。")
-    ap.add_argument("--ref-faithful", type=int, default=0,
-                    help="1 = 忠实发布模式：跳过调速器（along 律），发布速度直接取 SUPER 规划速度，只过一层"
-                         "加速度限幅（|dv| <= ref-gov-acc*dt）+ 位置洗涤器；用于验证『MINCO 的 PVA 本来就够好』。")
     ap.add_argument("--ref-washout-tau", type=float, default=0.0,
                     help=">0 = 参考交接『洗涤器』：当新参考落后于已发布点时，不冻结/不零速，而是保持位置连续"
                          "（offset = last_pub - plan）并以时间常数 tau 秒把它洗掉；offset 的变化率 "
@@ -342,47 +276,6 @@ def main() -> int:
     ap.add_argument("--leg-debug", type=int, default=0,
                     help="1 = 每次换 leg 后的 1.2 s 内打印逐级速度（raw SUPER / slew / clamp / governor / final），"
                          "用来定位『腿起点掉速』是规划侧还是薄层侧。0=关。")
-    ap.add_argument("--ref-gov-plan-feed", type=int, default=0,
-                    help="1 = 调速器沿航迹律改成**规划速度前馈 + P 修正**：v_ref = un + ks*(dxy·u)。"
-                         "现有律 v_ref = kp*(dxy·u) 在角点必然掉到 0.1-0.3 m/s（实测 dxyalong 只剩 0.02 m），"
-                         "因为规划路径在转弯、沿当前方向的前进缺口消失；前馈律则保持规划自己的速度。0=关。")
-    ap.add_argument("--ref-gov-plan-feed-ks", type=float, default=4.0,
-                    help="--ref-gov-plan-feed 1 时的沿航迹修正增益（m/s per m）。")
-    ap.add_argument("--ref-gov-min-mps", type=float, default=0.0,
-                    help="参考调速器的**最小速度下限**（m/s）：>0 时调速器输出速度幅值不低于该值"
-                         "（只放大、不改变方向）。目标：角点/交接处参考不停在 0.2-0.3 m/s，"
-                         "把「全程 ≥1 m/s」从指令层先做出来。0=关。")
-    ap.add_argument("--ref-gov-ks", type=float, default=4.0,
-                    help="弧长同步的增益（1/s），只在 --ref-gov-along 2 时用。参考速度 = 规划速度 + "
-                         "ks×(规划弧长 − 参考弧长)；规划在动时它就不会归零（老的一阶投影律在拐弯必停，"
-                         "实测 44 次/趟、集中在六个角点）。")
-    ap.add_argument("--ref-ff-acc-max", type=float, default=0.0,
-                    help="参考加速度前馈的上限（m/s²）。0 = 用规划器的 max_acc（由飞行臂按配置传入）。"
-                         "为什么需要它：本文件以前把 a 一律发 0（实测 wire.csv 全程 |a| = 0.000），"
-                         "于是飞控只能靠位置/速度误差去'制造'加速度，沿航迹残差因此 p90 0.61 m。"
-                         "发布 a = dv/dt 后 (p, v, a) 仍是同一条轨迹（自洽），且天然被 --ref-gov-acc 限住。")
-    ap.add_argument("--ref-lead-s", type=float, default=0.0,
-                    help="命令超前量（秒）：把 SUPER 的点沿它自己的速度方向外推这么多秒再喂给调速器。"
-                         "为什么要它：本机位置环实测滞后 0.3-0.4 s，参考若就是'现在'，飞机永远"
-                         "落后 v*0.4 m（ja1-01-01 的 W6 p50 0.418 m）。0 = 关（旧行为）。")
-    ap.add_argument("--ref-lead-turn-rad-s", type=float, default=1.5,
-                    help="规划转向角速度超过这个值（rad/s）时把超前量压到 0 —— 拐角处不超前，"
-                         "免得把'抄近道'引回来（柱子就在拐角）。")
-    ap.add_argument("--ref-lp-tau", type=float, default=0.0,
-                    help="发布的参考 (p, v, a) 经二阶临界阻尼低通，时间常数 τ 秒（0 = 关，默认）。"
-                         "依据 docs/FLIGHT-ANALYSIS.md §99.3–§102：九趟飞控手臂都压不下 W6 p90 0.34 m，"
-                         "而离线把命令流低通到 τ=0.05–0.10 s 时真值-命令 p90 可到 ~0.26 m。"
-                         "τ=0 严格直通（scripts/test_ref_lp.py 断言），实现见 ref_lp.py。")
-    ap.add_argument("--ref-gov-maxlag", type=float, default=0.0,
-                    help="参考调速器允许落后规划点多少米（0=不限）。一阶滤波器在拐弯处必然内切 —— "
-                         "而柱子就在拐弯处。实测 missionA-qi-01/qh-01：调速器输出的**指令**净空 p1 只剩 "
-                         "0.084 m、8.3%% 的样本进了规划自己的 0.325 m 余量（验收档 pw-01 是 0.19%%），"
-                         "于是飞机在指令已经贴柱子的地方再偏 0.8 m 就撞了。限住滞后 = 限住切角。")
-    ap.add_argument("--ref-ff", type=int, default=0,
-                    help="1 = 被限幅的那一拍把速度前馈改成限幅后的滑移速率 (p_new−p_prev)/dt；"
-                         "0 = 保留 SUPER 自己给的速度（默认）。实测：1 会让参考速度**超过规划器自己的上限**"
-                         "（pv-01：max_vel 5.0 的配置里参考峰值 6.00 m/s），而 W6 的残差是滞后×速度，"
-                         "所以默认 0。")
     ap.add_argument("--ref-max-speed-mps", type=float, default=6.0,
                     help="参考的**滑移速率**上限，m/s。这才是真正的限幅：100 Hz 下 1.2 m/拍 = "
                          "120 m/s 的目标滑移，等于没限（实测 missionA-ms-03：参考跳 4.3 m，"
@@ -408,18 +301,6 @@ def main() -> int:
                          "0.71-0.92 m 而全程只有 0.55-0.60（v3h-01，scripts/residual_segment.py），"
                          "W6 的四等分判据正是被这一段顶掉的（第一段 0.81 vs 0.56/0.51/0.58）。"
                          "发射段没有速度指标，慢一点不损失什么。")
-    ap.add_argument("--goal-lookahead-m", type=float, default=0.0,
-                    help="把发给 SUPER 的目标点沿**去向**前推这么多米，使轨迹的终点不在角点上 —— "
-                         "SUPER 每条轨迹都把终点速度设为 0（pos_fina_state.setZero()），"
-                         "所以『把角点当目标』必然要求停在角点上。实测 ph-01：离角点 2 m 内占 40%%"
-                         "的路程、速度只有 1.77 m/s；max_acc 4.5→9.0 只把峰值 4.43→6.44、均值仍 2.45。"
-                         "必须配合 --pass-by-m，否则切角会让 pacer 永远判不到到达。0=关（老行为）。")
-    ap.add_argument("--goal-switch-yaw-gate-deg", type=float, default=0.0,
-                    help=">0 = goal 切换前要求'当前速度方向 vs 新目标方向'的夹角小于该值，否则暂缓切换"
-                         "（最多 --goal-switch-yaw-gate-hold-s 秒）。依据 phase150s22b 的 1.49 m P1 尖峰："
-                         "尖峰发生在 pass-by 后立即换目标、飞机还在转弯的瞬间。0=关。")
-    ap.add_argument("--goal-switch-yaw-gate-hold-s", type=float, default=1.0,
-                    help="goal 切换 yaw-gate 的最长暂缓时间（秒）。")
     ap.add_argument("--final-arrive-m", type=float, default=0.0,
                     help="最后一条腿的到达半径（0=沿用 --arrive-m）。最后一条腿没有 pass-by，"
                          "实测 0.3 m 会让飞机在末目标附近绕圈（158a 4.7 s）；0.5 m 让它一次通过。")
@@ -439,12 +320,6 @@ def main() -> int:
                     help="1 = 用 PVA goal（mars PositionCommand 到 <goal-topic>_pva）：goal 仍是角点，"
                          "但把**离开角点的速度**一起给 SUPER，于是轨迹终点不是静止点、转角不停车。"
                          "需要 SUPER 打过 scripts/patch_goal_pva.py 并配置 super_planner/goal_pva_en=true。")
-    ap.add_argument("--corner-carry-m", type=float, default=0.0,
-                    help="★ 目标持续推进（carrot）：当 --pre-goal-m 已经把本 leg 的目标推进后，把发给 SUPER 的"
-                         "目标点从角点沿**出弯方向**再前移这么多米（不在角点上停车）。与 --goal-lookahead-m 不同："
-                         "goal-lookahead 在没有 pre-goal 时也把目标推出去（实测 phase4y 坠地）；carrot 只在"
-                         "pre-goal 生效的那一段、且只前移 0.5-1.0 m（A* 只有这么点余量，切弯 <0.5 m，W1b 不掉）。"
-                         "0 = 关闭（历史行为）。")
     ap.add_argument("--pre-goal-m", type=float, default=0.0,
                     help="★ 离当前角点还剩该距离时，把**下一个**角点发给 SUPER ★ 于是当前角点成为轨迹的"
                          "内部点、不在那里停车；而 A* 只有这么点余量，切不出大弯（与 --goal-lead 1 不同，"
@@ -460,30 +335,9 @@ def main() -> int:
                     help="PVA goal 的出弯速度大小，m/s。由几何决定：本世界两个紧角净空圆角 R=0.95 m，"
                          "v=sqrt(a_lat*R)≈2.0（scripts/corner_room.py）；2.5 m/s 时深偏差 0.40 m，"
                          "仍小于紧角的参考净空 0.45 m，但余量很薄。")
-    ap.add_argument("--advance-lookahead-s", type=float, default=0.0,
-                    help="R1a：把'推进到下一个角点'的触发距离改为 **v_f·该秒数 + margin**（v_f=低通后的 LIO 水平速度）。"
-                         "取 2.4（DEFER 窗口上界 2.0 s + 0.4 s 裕度）让 goal 切换发生在旧轨迹还剩 >2 s 时，"
-                         "从而走 replan 拼接分支而不是'飞完→rest2rest'。0 = 关闭（沿用 --pre-goal-m）。")
     ap.add_argument("--resync-s", type=float, default=1.5,
                     help="R1' resync 超时（s）：plan-box 的目标超前于 pacer，且飞机已到达该目标而 pacer leg 未推进"
                          "超过该时长时，退回 pacer 在手角点。0=关闭。")
-    ap.add_argument("--advance-max-m", type=float, default=3.8,
-                    help="R1' advance 距离的硬上限（m）：LIO 速度在角点瞬态会尖到 2-4 倍，实测 d_adv 被放大到 6.6-10.2 m，"
-                         "等价于被否的 R1；这里把 d_adv 钳在 ≤ 该值。")
-    ap.add_argument("--advance-margin-m", type=float, default=0.4,
-                    help="R1a 触发距离的距离余量（m）。")
-    ap.add_argument("--dispatch-lookahead", type=int, default=0,
-                    help="1 = R1 机制：始终把**下一个角点**（pacer.i_leg+1）作为 SUPER 目标，"
-                         "让当前角点成为轨迹内部点（薄层的 through-poses）。"
-                         "0 = 旧行为（角点前 --pre-goal-m 才推进目标）。首腿（竖直起飞）不启用。")
-    ap.add_argument("--goal-lead", type=int, default=0,
-                    help="★ 让当前角点成为轨迹的**内部点** ★ 发给 SUPER 的 goal 提前 k 个航点，"
-                         "pacer 仍然量到当前角点（到达判据不变），而 SUPER 规划的是一条跨过该角点、"
-                         "终点在下一个角点的轨迹 —— 终点不在角点上，参考就不会在那里降到 0。"
-                         "转角速度由几何决定：实测本世界两个紧角的净空圆角 R=0.95 m，"
-                         "v=sqrt(a_lat*R)≈2.0 m/s，宽角 3.5-4.3 m/s。0=老行为（goal=当前角点，必停）。"
-                         "⚠ 实测 missionA-cp-01：lead=1 会**抄近角**（真值到角点 8.3-9.2 m），"
-                         "W1b 只有 7/13 —— 角点必须仍然是 goal，见 docs/FLIGHT-ANALYSIS.md §41。")
     ap.add_argument("--super-odom", default="/lio/robo/odom")
     ap.add_argument("--super-cloud", default="/lio/cloud_world")
     ap.add_argument("--tour", choices=["square", "world"], default="square",
@@ -721,62 +575,18 @@ def main() -> int:
     def publish_goal_if_needed(force=False):
         """pacer 换航点 → 一次 W→L 的 goal 给 SUPER（显式用 calib，不拟合）。
 
-        ★ `force`：SUPER 还没出过参考时每秒重发 ★
-          `fsm_node` 是 Popen 之后才 spin 的，它建 goal 订阅要 5–10 s，而我在第一拍就发了首个 goal
-          → **必丢**。丢了以后 SUPER 停在 WAIT_GOAL，永远不会自己醒（只有新 goal 能唤醒它）。
-          所以 `n_ref == 0` 期间必须每秒重发同一个 goal；一旦收到参考就恢复"每航点只发一次"。
+        force：SUPER 还没出过参考时每秒重发同一个 goal。fsm_node 是 Popen 之后才 spin 的，它建 goal
+        订阅要 5–10 s；首个 goal 必丢，丢了以后 SUPER 停在 WAIT_GOAL，只有新 goal 能唤醒它。
         """
-        # ★ PRE-GOAL（--pre-goal-m）★：离当前角点还剩 pre_goal_m 米时，就把**下一个**角点发给 SUPER。
-        #   为什么这样做：SUPER 每条轨迹终点速度恒为 0，所以只要"目标 = 当前角点"，飞机就必须在那里停。
-        #   在**还剩 2 m** 的时候把目标换成下一个角点，当前角点就变成这条轨迹的内部点（不停车），
-        #   而 A* 只有 2 m 的余量、切不出大弯 —— 与 §41 的 lead=1 不同（那是离角点 15 m 就换目标，
-        #   A* 直接切掉 8-9 m，W1b 只有 7/13）。
-        #   到达判据不变：pacer 仍然量到 pacer.i_leg 那个角点（pass-by 盒子）。
-        # ★ WHTF-ROLLING-TARGET (2026-11-26, owner "设置目标！持续推进！") ★
-        #   The stock behaviour re-aims SUPER at each corner, and every SUPER trajectory ENDS AT REST at its
-        #   goal, so the aircraft must decelerate at every corner / at the end of every plan.  MEASURED
-        #   (phase4x): corner-2 first lap overshoot 0.77 m, 325 deg of winding, then 14 s of |cmd v|<0.1.
-        #   Rolling mode instead puts the goal on the ROUTE, `--target-look-m` ahead of the vehicle's own
-        #   projection, capped 0.8 m past the current corner, and carries the route tangent as the terminal
-        #   velocity (PVA).  The goal therefore moves with the aircraft and is never a place to stop; the
-        #   pacer's radius/pass-by test remains the ONLY arrival authority (so W1/W1b bookkeeping is
-        #   untouched).  The goal is re-sent only when the moving target has advanced `--target-step-m`
-        #   (0.8 m) or the leg changed -- a fine-grained resend would restart the FSM's new_goal every tick.
+        # PRE-GOAL（--pre-goal-m）：离当前角点还剩 pre_goal_m 米时，把下一个角点发给 SUPER，当前角点
+        # 因此成为**轨迹内部点**（SUPER 每条轨迹终点速度恒为 0，把角点当目标就必然在那里停）。
+        # 到达判据不变：pacer 仍量到 pacer.i_leg 那个角点（pass-by 盒）。
         pre = float(getattr(args, "pre_goal_m", 0.0) or 0.0)
         sent_i = pacer.i_leg
-        # ⚠ 停机坪那一条腿（i_leg=0，竖直起飞）**不能用 pre-goal**：实测 missionA-pg-01（tag 撞名，
-        #   旧记录已覆盖），距停机坪 0 m < 2 m 立刻把目标换成角点 1 → 竖直腿被跳过 → 飞机没爬升，
-        #   truth 最高 0.389 m、setpoints.csv 为空。
-        adv_s = float(getattr(args, "advance_lookahead_s", 0.0) or 0.0)
-        adv_m = float(getattr(args, "advance_margin_m", 0.0) or 0.0)
-        if adv_s > 0.0 and pacer.i_leg >= 1 and pacer.i_leg < len(corners_l) - 1:
-            # R1a: advance the goal EARLY ENOUGH that the old committed trajectory still has more than the
-            # DEFER window (2.0 s) left, so the planner replans mid-leg (splice) instead of flying the old
-            # trajectory to its end and restarting from the measured state (rest2rest).
-            if state.get("pre_goal_leg") == pacer.i_leg:
-                sent_i = pacer.i_leg + 1
-            else:
-                p_w_now = here_w()
-                if p_w_now is not None:
-                    d_now = float(np.linalg.norm(np.asarray(p_w_now, float)[:2]
-                                                 - corners_w[pacer.i_leg][:2]))
-                    _vl = state.get("v_l")
-                    _v_now = float(np.linalg.norm(np.asarray(_vl, float)[:2])) if _vl is not None else 0.0
-                    # speed estimate FILTERED: the raw LIO speed spikes 2-4x at corner transients.
-                    state["v_f"] = 0.85 * float(state.get("v_f", _v_now)) + 0.15 * _v_now
-                    v_est = float(state.get("v_f", _v_now))
-                    _adv_max = float(getattr(args, "advance_max_m", 3.8) or 3.8)
-                    d_adv = min(v_est * adv_s, _adv_max) + adv_m
-                    if d_now < d_adv:
-                        sent_i = pacer.i_leg + 1
-                        state["pre_goal_leg"] = pacer.i_leg
-                        print("ADVANCE-LOOKAHEAD t_wall=%.3f leg %d/%d advance at d=%.2f m "
-                              "(v=%.2f m/s, d_adv=%.2f m, cap=%.2f)"
-                              % (time.monotonic(), pacer.i_leg + 1, len(corners_l), d_now, v_est, d_adv,
-                                 _adv_max), flush=True)
-        elif pre > 0.0 and pacer.i_leg >= 1 and pacer.i_leg < len(corners_l) - 1:
+        # 停机坪那一条腿（i_leg=0，竖直起飞）不能用 pre-goal：实测会跳过爬升（真值最高 0.39 m）。
+        if pre > 0.0 and pacer.i_leg >= 1 and pacer.i_leg < len(corners_l) - 1:
             if state["pre_goal_leg"] == pacer.i_leg:
-                # already advanced for THIS leg: keep the next corner as the goal (monotonic, no A/B flip)
+                # 本 leg 已经提前过一次：保持"下一个角点"单调，不来回切
                 sent_i = pacer.i_leg + 1
             else:
                 p_w_now = here_w()
@@ -786,52 +596,8 @@ def main() -> int:
                     if d_now < pre:
                         sent_i = pacer.i_leg + 1
                         state["pre_goal_leg"] = pacer.i_leg
-        # ★ WHTF-GOAL-YAW-GATE (round 29, 2026-11-28) ★  goal 切换在转弯中发生时的瞬态保护
-        #   MEASURED phase150s22b: P1 1.49 m 尖峰（55.3-55.9 s）正好落在 pass-by 后 goal_i 2->3 的切换上，
-        #   飞机仍在转弯、速度方向与新目标方向差很大 → 新参考把位置环拉反向。默认关；
-        #   打开后：夹角 > 门槛时暂缓切换（最多 hold 秒，防止死锁）。
-        _gate_deg = float(getattr(args, "goal_switch_yaw_gate_deg", 0.0) or 0.0)
-        if _gate_deg > 0.0 and not force and sent_i != state.get("goal_i", -1) \
-                and int(state.get("goal_i", -1)) >= 0 and state.get("p_l") is not None:
-            _nowg = now_goal()
-            if state.get("yaw_gate_leg") != sent_i:
-                state["yaw_gate_leg"] = sent_i
-                state["yaw_gate_t0"] = _nowg
-            _held = _nowg - float(state.get("yaw_gate_t0", _nowg))
-            _new_goal_l = corners_l[min(max(sent_i, 0), len(corners_l) - 1)]
-            _dp = np.asarray(_new_goal_l, float)[:2] - np.asarray(state["p_l"], float)[:2]
-            _dpn = float(np.linalg.norm(_dp))
-            _vv = state.get("v_l")
-            _vvn = float(np.linalg.norm(np.asarray(_vv, float)[:2])) if _vv is not None else 0.0
-            if _dpn > 0.5 and _vvn > 0.2 and _held < float(getattr(args, "goal_switch_yaw_gate_hold_s", 1.0) or 1.0):
-                _c = float(_dp @ np.asarray(_vv, float)[:2] / (_dpn * _vvn))
-                _ang = math.degrees(math.acos(max(-1.0, min(1.0, _c))))
-                if _ang > _gate_deg:
-                    state["yaw_gate_n"] = int(state.get("yaw_gate_n", 0)) + 1
-                    if state["yaw_gate_n"] in (1, 20, 100):
-                        print("GOAL-YAW-GATE: hold goal switch (heading gap %.0f deg > %.0f, held %.2f s)"
-                              % (_ang, _gate_deg, _held), flush=True)
-                    return
-        # ★ R1 DISPATCH-LOOKAHEAD (2026-11-28, mechanism): target the NEXT corner, so the corner the
-        # pacer is measuring is an INTERIOR point of the committed trajectory (thin-layer through-poses).
-        # The old rule sent the next goal only --pre-goal-m before the corner, which made the committed
-        # trajectory END at the corner and forced a rest2rest handover there (MEASURED 177b: 16 TrajFinish +
-        # 16 PlanFromRest per flight, hooks 1-2 s after each).  The first leg (vertical take-off) keeps the
-        # old rule: planning horizontally to corner 1 while the pad leg has not arrived would skip the climb.
-        if int(getattr(args, "dispatch_lookahead", 0)) and pacer.i_leg >= 1:
-            _la_sent = int(min(pacer.i_leg + 1, len(corners_l) - 1))
-            if _la_sent != sent_i:
-                if state.get("la_n") is None or state.get("la_n") != _la_sent:
-                    state["la_n"] = _la_sent
-                    print("DISPATCH-LOOKAHEAD: leg %d/%d in hand -> SUPER target corner %d (interior corner %d)"
-                          % (pacer.i_leg + 1, len(corners_l), _la_sent, pacer.i_leg), flush=True)
-                sent_i = _la_sent
-                # pre-goal latch / carrot must not fight the lookahead target
-                state["pre_goal_leg"] = None
-        # ★ R1' RESYNC (2026-11-28 audit): one missed pass-by used to shift the target sequence forever.
-        # If the plan box is AHEAD of the pacer (sent_i > pacer.i_leg) and the aircraft has already reached
-        # the sent target while the pacer's in-hand leg has not advanced for > --resync-s seconds, fall back
-        # to the in-hand corner and let the planner re-approach it (instead of chasing a corner further on).
+        # RESYNC（--resync-s）：计划层已提前到下一角点、飞机也到了 sent target，但 pacer 迟迟不推进
+        # （漏掉一次 pass-by 会让目标序列永久错位）→ 回退到手上角点重新接近。
         _resync_s = float(getattr(args, "resync_s", 1.5) or 0.0)
         if _resync_s > 0.0 and sent_i > pacer.i_leg:
             _p_rs = here_w()
@@ -862,77 +628,17 @@ def main() -> int:
         g = PoseStamped()
         g.header.stamp = node.get_clock().now().to_msg()
         g.header.frame_id = cmd_stream.FRAME_L
-        # ★ GOAL LEAD ★（--goal-lead k）：发给 SUPER 的是**下一个**角点，当前角点成为轨迹的内部点，
-        #   于是轨迹终点不在这个角点上，SUPER 就不会在这里把参考速度降到 0。
-        #   到达判据仍然是 pacer 量到 pacer.i_leg 那一个角点（targets_w 不变），所以"到过这个航点"
-        #   这件事没有被放宽 —— 变的只是规划器把哪一点当成终点。
-        gi_t = int(min(max(sent_i, pacer.i_leg + max(0, int(getattr(args, "goal_lead", 0)))),
-                       len(corners_l) - 1))
+        gi_t = int(min(max(sent_i, pacer.i_leg), len(corners_l) - 1))
         pl = corners_l[gi_t].copy()
-        # ★ WHTF-CORNER-CARROT (2026-11-25) ★ "目标持续推进"：pre-goal 把本 leg 的目标提前推给 SUPER 之后，
-        #   若 --corner-carry-m > 0，目标点**不停在角点上**，而是沿出弯方向再前移 carry 米。于是 SUPER 的
-        #   静止终点落在角点之后、新的目标在飞机经过角点（pass-by 判据）时立刻推进，轨迹末端不再是角点。
-        #   OWNER REPORT (phase4x, corner 2 first lap): 飞机越过角点 0.77 m 再折回、累计转角 325°；
-        #   下方 0.5 m 到点判据也会让它在角点上停 2-3 s（cmd |v|=0）。carry 是对"末点必须静止"的直接对冲。
-        carry = float(getattr(args, "corner_carry_m", 0.0) or 0.0)
-        carry_active = False
-        if (carry > 0.0 and pre > 0.0 and pacer.i_leg >= 1
-                and pacer.i_leg < len(corners_l) - 1
-                and state.get("pre_goal_leg") == pacer.i_leg):
-            uo = corners_l[pacer.i_leg + 1] - corners_l[pacer.i_leg]
-            no = float(np.linalg.norm(uo[:2]))
-            if no > 1e-6:
-                pl = corners_l[pacer.i_leg].copy()
-                pl[0] += carry * uo[0] / no
-                pl[1] += carry * uo[1] / no
-                gi_t = pacer.i_leg
-                carry_active = True
-        # ★ 目标点推到角点之后 ★
-        #   SUPER 的每条轨迹都把**终点速度设为 0**（super_planner.cpp:725 的 pos_fina_state.setZero()），
-        #   所以"把角点当目标"必然要求它在角点上停下 —— 实测 missionA-ph-01：离角点 2 m 内的路程占
-        #   40%、速度只有 1.77 m/s；把加速度上限从 4.5 提到 9.0 只把峰值从 4.43 抬到 6.44，均值仍只到
-        #   2.45。真正的解法是让轨迹的终点**不在角点上**：沿下一段腿的方向前推 lookahead 米，
-        #   于是减速发生在角点之后，飞机带着速度穿过航点盒。
-        #   到达判定仍然量到**角点**（pacer.targets_w 不变），所以"到过航点"这件事没有被放宽。
-        la = float(getattr(args, "goal_lookahead_m", 0.0))
-        if la > 0.0 and gi_t == pacer.i_leg and 0 < pacer.i_leg < len(corners_l) - 1:
-            # ★ 用**去向**（本角点 → 下一个角点），不是来向 ★
-            #   用 incoming 方向会把目标推到角点之外、顺着刚飞过来的那条腿延长出去 ——
-            #   实测 missionA-pk-01：第一个目标变成 (-11.7, -11.7)，直接飞出场地撞上围栏
-            #   （ABORT: geofence: truth at [-10.50 -7.80]，只到第 2 个航点）。
-            d = corners_l[pacer.i_leg + 1] - corners_l[pacer.i_leg]
-            n = float(np.linalg.norm(d[:2]))
-            if n > 1e-6:
-                pl[0] += la * d[0] / n
-                pl[1] += la * d[1] / n
-        # ★ PVA GOAL（--goal-pva 1）★
-        #   目标仍然是这个角点（所以 W1b 不会被放宽），但把**离开角点的速度**一起告诉 SUPER：
-        #   方向 = 出弯方向（本角点 → 下一个角点），大小 = --corner-speed。SUPER 的轨迹终点因此
-        #   不是静止点，转角就不再是"停点"。转角速度由几何决定（scripts/corner_room.py）：
-        #   本世界两个紧角 R=0.95 m → v≈2.0 m/s；宽角 3.5-4.3 m/s。最后一个航点仍然给 0（要停）。
+        # PVA GOAL（--goal-pva 1）：目标仍是角点（W1b 不放宽），但把**离开角点的速度**一起给 SUPER，
+        # 方向由 --corner-mode 决定（bisector = 来向+去向的角平分线），大小 --corner-speed(-list)。
+        # 停机坪腿与最后一个航点必须给 0（要停；给水平出弯速度会让 MINCO 每拍 feasibility 失败）。
         vout = np.zeros(3)
-        # ⚠ 停机坪那一腿（index 0，竖直起飞）**必须 v=0**：实测 missionA-pv-01，给它一个 2 m/s 的
-        #   水平出弯速度后，MINCO 每拍都报 "Omg or thr or Pos violation"（4881 次），
-        #   一条轨迹都优化不出来，飞机 265 s 原地悬停（路径 4.5 m）。最后的航点同理要给 0（要停）。
-        if carry_active:
-            # carrot 目标的终点速度就是出弯方向（若把 bisector/incoming 也叠上去，终点速度方向与出弯不一致，
-            # 飞机会在角点后再拐一次 —— 这正是要消除的"绕弯"）
-            uo = corners_l[pacer.i_leg + 1] - corners_l[pacer.i_leg]
-            no = float(np.linalg.norm(uo[:2]))
-            if int(getattr(args, "goal_pva", 0)) and no > 1e-6:
-                vc = float(args.corner_speed)
-                vout = np.array([vc * uo[0] / no, vc * uo[1] / no, 0.0])
-        elif int(getattr(args, "goal_pva", 0)) and 0 < gi_t < len(corners_l) - 1:
-            # ★ 方向由 --corner-mode 决定 ★
-            #   outgoing（默认）: 终点速度沿**出弯**方向 —— 实测不可行（90° 转向塞不进最后一段走廊，
-            #     missionA-pv2-01：95 次 "Omg or thr or Pos violation"，飞机在角点磨蹭，1.70 m/s）。
-            #   bisector: 取来向与去向的**角平分线**（90° 角 ⇒ 45°），终点转向只要 45°，走廊装得下；
-            #     飞机以 45° 斜穿角点，再被下一条腿的规划拉正。
-            #   incoming: 沿来向（直着冲过角点），留作对照。
+        if int(getattr(args, "goal_pva", 0)) and 0 < gi_t < len(corners_l) - 1:
             u_out = corners_l[gi_t + 1] - corners_l[gi_t]
             u_in = corners_l[gi_t] - corners_l[gi_t - 1]
-            u_out = u_out / max(np.linalg.norm(u_out[:2]), 1e-9)
-            u_in = u_in / max(np.linalg.norm(u_in[:2]), 1e-9)
+            u_out = u_out / max(float(np.linalg.norm(u_out[:2])), 1e-9)
+            u_in = u_in / max(float(np.linalg.norm(u_in[:2])), 1e-9)
             mode = str(getattr(args, "corner_mode", "outgoing"))
             if mode == "bisector":
                 u = u_in + u_out
@@ -941,7 +647,7 @@ def main() -> int:
             else:
                 u = u_out
             nv = float(np.linalg.norm(u[:2]))
-            # 每个角的安全速度可以不同（几何定）：--corner-speed-list "2.0,2.4,2.0,2.4" 按圈循环
+            # 每个角的安全速度可以不同（几何定）：--corner-speed-list "0.9,1.2,..." 按圈循环
             csl = str(getattr(args, "corner_speed_list", "") or "")
             if csl:
                 vals = [float(x) for x in csl.split(",") if x.strip()]
@@ -951,16 +657,6 @@ def main() -> int:
             if nv > 1e-6:
                 vout = np.array([vc * u[0] / nv, vc * u[1] / nv, 0.0])
         state["last_goal_pt_l3"] = np.array([float(pl[0]), float(pl[1]), float(pl[2])], float)
-        # ★ WHTF-VIA (2026-11-28) ★  When the goal is advanced EARLY (R1/advance), the corner the pacer is
-        # still measuring must be a MANDATORY waypoint of the new plan.  It rides in the otherwise-unused
-        # kx/kv slots of PositionCommand: kx = via (L), kv[0] = 1 marks it.  This is the only mechanism that
-        # guarantees the new guide passes the pacer's in-hand corner (the audit showed prefix retention
-        # alone does not: the old committed trajectory may already aim one corner further).
-        _via_l = None
-        if (float(getattr(args, "advance_lookahead_s", 0.0) or 0.0) > 0.0
-                and pacer.i_leg >= 1 and state.get("pre_goal_leg") == pacer.i_leg
-                and gi_t != pacer.i_leg and pacer.i_leg < len(corners_l)):
-            _via_l = np.asarray(corners_l[pacer.i_leg], float).copy()
         if int(getattr(args, "goal_pva", 0)):
             m = MarsMsg()
             m.header.stamp = node.get_clock().now().to_msg()
@@ -972,24 +668,19 @@ def main() -> int:
             m.yaw, m.yaw_dot = 0.0, 0.0
             m.trajectory_id = int(pacer.i_leg + 1)
             m.trajectory_flag = 1
-            if _via_l is not None:
-                m.kx = [float(_via_l[0]), float(_via_l[1]), float(_via_l[2])]
-                m.kv = [1.0, 0.0, 0.0]
             goal_pva_pub.publish(m)
-            print("GOAL %d/%d → SUPER [PVA]: W(%s) = L(%.2f, %.2f, %.2f)  v_out (%.2f, %.2f)%s%s"
+            print("GOAL %d/%d → SUPER [PVA]: W(%s) = L(%.2f, %.2f, %.2f)  v_out (%.2f, %.2f)%s"
                   % (pacer.i_leg + 1, len(corners_w), np.round(corners_w[gi_t], 2),
                      pl[0], pl[1], pl[2], vout[0], vout[1],
-                     ("  VIA at L(%.2f, %.2f)" % (_via_l[0], _via_l[1])) if _via_l is not None else "",
                      "  [resend]" if force else ""), flush=True)
             return
         g.pose.position.x, g.pose.position.y, g.pose.position.z = float(pl[0]), float(pl[1]), float(pl[2])
         g.pose.orientation = Quaternion(w=1.0)
         goal_pub.publish(g)
-        print("GOAL %d/%d%s → SUPER: W(%s) = L(%.2f, %.2f, %.2f)%s"
-              % (pacer.i_leg + 1, len(corners_w),
-                 (" +lead %d" % (gi_t - pacer.i_leg)) if gi_t != pacer.i_leg else "",
-                 np.round(corners_w[gi_t], 2),
+        print("GOAL %d/%d → SUPER: W(%s) = L(%.2f, %.2f, %.2f)%s"
+              % (pacer.i_leg + 1, len(corners_w), np.round(corners_w[gi_t], 2),
                  pl[0], pl[1], pl[2], "  [resend]" if force else ""), flush=True)
+
 
     def hold_sample(force_vertical=False):
         """SUPER 还没出参考 / 断流时的兜底。
@@ -1258,56 +949,8 @@ def main() -> int:
                                 print("REF-WASHOUT #%d: re-anchor |off| %.3f m at leg start"
                                       % (state["wash_n"], float(np.linalg.norm(_wnew))), flush=True)
                         # s.p / s.v / s.a stay = plan; the offset is applied at publish time below.
-                    elif int(getattr(args, "ref_handover_gate", 0)) and state.get("last_dir") is not None:
-                        # WHTF-HANDOVER-GATE (round 17): keep publishing the previous reference --
-                        # frozen pose, LAST NON-ZERO velocity -- for a short window instead of a zero step.
-                        _gt0 = state.get("gate_t0")
-                        if _gt0 is None:
-                            _gt0 = now
-                            state["gate_t0"] = now
-                        _gage = now - float(_gt0)
-                        _gs = float(getattr(args, "ref_handover_gate_s", 0.6) or 0.6)
-                        if _gage <= _gs:
-                            s.p = np.asarray(state["last_pub"], float).copy()
-                            s.v = np.asarray(state["last_dir"], float) * float(state.get("pub_speed_nz", 0.0))
-                            s.a = np.zeros(3)
-                            state["gate_n"] = int(state.get("gate_n", 0)) + 1
-                            if state["gate_n"] in (1, 30, 150):
-                                print("HANDOVER-GATE #%d: frozen pose + last |v| %.2f m/s, age %.2f s"
-                                      % (state["gate_n"], float(state.get("pub_speed_nz", 0.0)), _gage),
-                                      flush=True)
-                        else:
-                            s.p = state["last_pub"].copy()
-                            s.v = np.zeros(3)
-                            s.a = np.zeros(3)
-                    elif int(getattr(args, "ref_retract_dr", 0)) and state.get("last_dir") is not None:
-                        # WHTF-RETRACT-DR (2026-11-27 round 7): 冻结+零速会让参考速度在交接处突然塌到 0，
-                        # 实测这就是角点 0.0-0.3 m/s 的直接来源。改为沿上一拍前进方向继续滑行，
-                        # 速度按 REF_V_SLEW（或 3 m/s²）衰减，位置与速度自洽，等新参考追上来。
-                        _vlast = float(state.get("pub_speed_nz", 0.0))
-                        _dt = max(1e-3, now - float(state.get("last_pub_t", now - 1.0 / max(1.0, args.cmd_rate))))
-                        _dec = max(1.0, float(getattr(args, "ref_v_slew", 0.0) or 3.0))
-                        _t0 = state.get("rdr_t0")
-                        if _t0 is None:
-                            _t0 = now
-                            state["rdr_t0"] = now
-                        _hold_s = float(getattr(args, "ref_retract_dr_hold_s", 0.4) or 0.4)
-                        if (now - float(_t0)) <= _hold_s:
-                            _spn = _vlast            # 交接初期：速度不减，位置沿旧方向继续走
-                        else:
-                            _spn = max(0.0, _vlast - _dec * _dt)
-                        state["rdr_n"] = int(state.get("rdr_n", 0)) + 1
-                        if state["rdr_n"] in (1, 20, 100, 500):
-                            print("RETRACT-DR #%d: hold %.2f s, speed %.2f m/s, t0-age %.2f s"
-                                  % (state["rdr_n"], _hold_s, _spn, now - float(_t0)), flush=True)
-                        if _spn > 0.05:
-                            s.p = np.asarray(state["last_pub"], float) + state["last_dir"] * (_spn * _dt)
-                            s.v = np.asarray(state["last_dir"], float) * _spn
-                            s.a = np.zeros(3)
-                            state["retract_dr_n"] = int(state.get("retract_dr_n", 0)) + 1
-                        else:
-                            s.p = state["last_pub"].copy(); s.v = np.zeros(3); s.a = np.zeros(3)
                     else:
+                        # without the washout the historical behaviour is freeze + zero velocity
                         s.p = state["last_pub"].copy()
                         s.v = np.zeros(3)
                         s.a = np.zeros(3)
@@ -1375,234 +1018,8 @@ def main() -> int:
         #   位置和速度由同一个 v 产生，所以处处自洽、处处连续，速度天然有界。
         #   注意它**每拍都要跑**：第一版把它写进了 `if nadv > 1e-3`（只在有位移的那拍更新），
         #   那样静止的拍就不会收敛。
-        if args.ref_gov_kp > 0.0 and not state.get("is_hold") and not int(getattr(args, "ref_faithful", 0)):
-            if state.get("p_ref") is None:
-                state["p_ref"] = s.p.copy()
-            dtg = (now - state["last_pub_t"]) if state.get("last_pub_t") is not None \
-                else 1.0 / max(1.0, args.cmd_rate)
-            dtg = min(max(dtg, 1e-3), 0.2)          # a stalled tick must not become a big step
-            # ★ 调速器只管**水平**；竖直通道保持"只喂位置" ★
-            #   实测 missionA-qf-01（紧跟踪 + 前推目标）：水平很好，但竖直冲到 +1.6 m
-            #   （W3 的 excursion 判据不过）。竖直和水平在这里不是同一类问题：
-            #   水平误差可以靠压坡度补，竖直只能靠油门，而油门一旦带上前馈就会冲过头
-            #   （同一个教训在 `--ref-max-speed-z-mps` 的注释里已经写过一次）。
-            #   所以：x/y 走调速器（自洽、连续、有加速度上限）；z 仍走原来的
-            #   限幅参考位置 + **零竖直前馈**，等于"竖直只喂位置"。
-            # ★★ 超前补偿（--ref-lead-s）★★ 把目标点沿 SUPER 自己的速度方向外推 T 秒：
-            #   p_target = p_super + v_super*T*fade，fade 在规划转向快时降到 0（拐角不超前）。
-            #   只改**输入**，p_ref 仍由发布速度积分，所以 (p, v) 的自洽性不受影响。
-            p_tgt = np.asarray(p_super_raw, dtype=float).copy()
-            _lead = float(getattr(args, "ref_lead_s", 0.0) or 0.0)
-            if _lead > 0.0:
-                _v = np.asarray(s.v, dtype=float)[:2]
-                _sp = float(np.linalg.norm(_v))
-                if _sp > 0.25:
-                    _u = _v / _sp
-                    _up = state.get("u_prev")
-                    state["u_prev"] = _u
-                    _dth = 0.0
-                    if _up is not None and dtg > 1e-6:
-                        _c = float(_u[0] * _up[1] - _u[1] * _up[0])
-                        _d = float(_u[0] * _up[0] + _u[1] * _up[1])
-                        _dth = abs(math.atan2(_c, _d)) / dtg
-                    _turn = float(getattr(args, "ref_lead_turn_rad_s", 1.5) or 1.5)
-                    _fade = max(0.0, min(1.0, 1.0 - _dth / max(_turn, 1e-6)))
-                    _dist = min(_lead * _sp, 0.60) * _fade
-                    p_tgt[:2] = p_tgt[:2] + _u * _dist
-                    if state.get("lead_dbg") is None or (now - state["lead_dbg"]) > 5.0:
-                        state["lead_dbg"] = now
-                        print("   lead: |v| %.2f m/s, turn %.2f rad/s, fade %.2f -> %.2f m ahead"
-                              % (_sp, _dth, _fade, _dist), flush=True)
-                else:
-                    state["u_prev"] = None
-            vg = np.asarray(s.v, dtype=float) + args.ref_gov_kp * (p_tgt - state["p_ref"])
-            # SUPER's own UNCLAMPED point (the position limiter above already pulled `s.p` in)
-            p_super = p_tgt.copy()
-            # ★★ 只做沿航迹调速（--ref-gov-along 1）★★
-            #   一阶滤波式的"朝规划点追"在拐弯处必然横着切进去（滞后 v/kp 是**纯横向**的），
-            #   而柱子就在拐弯处 —— 实测 kp=6 时指令净空 p1 只剩 0.084 m，规划却给了 0.325 m。
-            #   把 kp 抬到 20 能把它压到 0.22 m，但指令过于忠实、飞机跟不上（rp-01：W6 残差
-            #   0.84-1.11，时间基偏移从 -0.85 s 缩到 -0.15 s —— 那 0.85 s 本来就是滤波器滞后）。
-            #   沿航迹模式：只允许 p_ref 沿 SUPER 自己的前进方向 u 前进，
-            #       v = clamp(kp * (Δ·u), 0, vmax) * u
-            #   于是**横向偏差恒为 0**（不切角），而沿航迹滞后 = v/kp 可以很小。
-            if args.ref_gov_along >= 2:
-                # ★★ 弧长同步（--ref-gov-along 2）★★ 见本节顶部注释：追**弧长**，不追投影。
-                uxy = np.asarray(s.v, dtype=float)[:2]
-                sp = float(np.linalg.norm(uxy))
-                vmax_x = args.ref_max_speed_mps if args.ref_max_speed_mps > 0 else 99.0
-                ks = float(getattr(args, "ref_gov_ks", 4.0) or 4.0)
-                st = state
-                if st.get("s_plan") is None:
-                    st["s_plan"] = 0.0
-                    st["s_ref"] = 0.0
-                st["s_plan"] += sp * dtg
-                err_s = float(st["s_plan"] - st["s_ref"])
-                # ★ 参考永远不许比规划自己快太多 ★
-                #   ke2-01-01 的教训：这一支原来只用 --ref-max-speed-mps（臂里是 6.0 的安全上限）钳，
-                #   而 SUPER 的点在每个角点都会慢下来（实测 p1 = 0.34 m/s）⇒ 参考被命令到 6 m/s 去
-                #   "追缺口"，飞机跟着 ~5 m/s 飞出场地（cmd 到了 y = 68.9 m）。现在上限是
-                #   |v_super| + REF_CATCHUP_MPS：允许追赶，但不许超过自己正在追的那条轨迹。
-                v_cap = min(vmax_x, sp + float(getattr(args, "ref_catchup_mps", 0.5) or 0.5))
-                if sp > 0.2:
-                    uxy = uxy / sp
-                    # plan speed + arc-length correction, never negative
-                    v_ref_s = max(0.0, min(v_cap, sp + ks * err_s))
-                    vg = np.array([uxy[0] * v_ref_s, uxy[1] * v_ref_s, 0.0])
-                else:
-                    # the plan itself is (almost) stopped: close the remaining gap, but gently
-                    dxy = p_tgt[:2] - st["p_ref"][:2]
-                    vg2 = args.ref_gov_kp * 0.5 * dxy
-                    nv = float(np.linalg.norm(vg2))
-                    if nv > v_cap:
-                        vg2 *= v_cap / max(nv, 1e-9)
-                    vg = np.array([vg2[0], vg2[1], 0.0])
-                # NOTE: `s_ref` is advanced AFTER the acceleration limiter below, with the speed
-                # that is actually published -- counting a speed the limiter later cuts would make
-                # the arc error drift by exactly the cut.
-                if st.get("arc_dbg") is None or (now - st["arc_dbg"]) > 10.0:
-                    st["arc_dbg"] = now
-                    print("   arc-sync: plan %.2f m/s, s_err %+.2f m, v_ref %.2f m/s"
-                          % (sp, err_s, float(np.linalg.norm(vg[:2]))), flush=True)
-            elif args.ref_gov_along:
-                uxy = np.asarray(s.v, dtype=float)[:2]
-                un = float(np.linalg.norm(uxy))
-                vmax_x = args.ref_max_speed_mps if args.ref_max_speed_mps > 0 else 99.0
-                dxy = p_tgt[:2] - state["p_ref"][:2]
-                if un > 0.2:
-                    uxy = uxy / un
-                    # ★★ 参考速度不得超过"规划自己 + 追赶余量"（第 88 轮审查 F1）★★
-                    #   以前这里只有 --ref-max-speed-mps（臂里 6.0）这个**安全上限**，于是 kp=12 时
-                    #   0.5 m 的沿航迹缺口就把它顶到 6 m/s —— 是规划器 max_vel 1.5 的 4 倍。
-                    #   实测（kq1-02-02）：发布的位置流 p95 3.34 / max 5.52 m/s，而规划只认证 1.5；
-                    #   桥又把速度字段钳到 1.50 ⇒ 位置与速度自相矛盾，且参考在 5.5 与 0 之间方波跳变，
-                    #   姿态环根本跟不上 —— 这就是"冲过头再回来"的来源。
-                    v_cap = min(vmax_x, float(un) + float(getattr(args, "ref_catchup_mps", 0.5) or 0.5))
-                    state["gov_dxy_along"] = float(dxy @ uxy)
-                    state["gov_dxy_n"] = float(np.linalg.norm(dxy))
-                    state["gov_un"] = float(un)
-                    if int(getattr(args, "ref_gov_plan_feed", 0)):
-                        # WHTF-GOV-PLAN-FEED (round 33, 2026-11-27): plan-speed feed-forward + P
-                        # correction.  MEASURED phase92a: at every corner dxy·u collapses to 0.02 m, so
-                        # the pure proportional law kp*(dxy·u) commands 12*0.02 = 0.27 m/s while the
-                        # planned speed is 0.80 -- that IS the corner deceleration of the accepted arm.
-                        # Feeding `un` forward keeps the planned speed and only corrects the residual lag.
-                        spd = max(0.0, min(v_cap, float(un) + float(getattr(args, "ref_gov_plan_feed_ks", 4.0))
-                                           * float(dxy @ uxy)))
-                    else:
-                        spd = max(0.0, min(v_cap, args.ref_gov_kp * float(dxy @ uxy)))
-                    # ★ 不许停住（第 88 轮补）★ 投影律在拐弯处必然掉到 0：实测 44 次/趟、19 次贴角点，
-                    #   每次都跟着一次"飞机冲到 2-3 m/s 再追"的爆发。规划还在动时给一个下限，
-                    #   参考就只在**规划自己停住**时停（SPEC S1 要求）。
-                    _floor = float(getattr(args, "ref_along_floor", 0.0) or 0.0) * float(un)
-                    if _floor > spd:
-                        spd = min(v_cap, _floor)
-                    vg = np.array([uxy[0] * spd, uxy[1] * spd, 0.0])
-                else:
-                    # the plan is (almost) stopped: close the remaining gap directly, still rate-capped
-                    vg2 = args.ref_gov_kp * 0.5 * dxy
-                    nv = float(np.linalg.norm(vg2))
-                    if nv > vmax_x:
-                        vg2 *= vmax_x / nv
-                    vg = np.array([vg2[0], vg2[1], 0.0])
-            # horizontal and vertical caps are different on purpose (a vertical step cannot be
-            # recovered by banking -- see the --ref-max-speed-z-mps comment)
-            vh = np.array([vg[0], vg[1], 0.0])
-            nh = float(np.linalg.norm(vh))
-            vmax = args.ref_max_speed_mps if args.ref_max_speed_mps > 0 else 99.0
-            if nh > vmax:
-                vh *= vmax / nh
-            vg = np.array([vh[0], vh[1], 0.0])
-            # ★ 前馈的加速度上限（"钳位壳"）★
-            #   ArduPilot 的 posvel 通道把这个速度喂进一个加速度受限参考模型。速度本身有界还不够：
-            #   它的一阶导（加速度）若是阶跃，`PSC_NE_JERK 100` 允许 100 m/s^3，5 m/s 可以在 50 ms
-            #   内被要求出来，参考模型就被踢飞 —— pz-01/qb-01/qb-02 三次冲出围栏都是这个形态
-            #   （qa-01 则是冲过指令：真值 7.12 m/s 对参考峰值 5.00）。限住 dv/dt 才是那层壳。
-            if args.ref_gov_acc > 0.0 and state.get("v_ref") is not None:
-                dv = vg - state["v_ref"]
-                ndv = float(np.linalg.norm(dv))
-                # ★ 非对称（第 88 轮补 11）★ 只对"减速"设更严的上限：
-                #   实测 plan 在两条腿中间也会把速度掉到 0.2 m/s（11 次/140 s，离角点 3.7-4.9 m），
-                #   参考跟着一个 tick 掉下去，飞机（1.0-1.3 m/s）就冲过去再被拉回来。
-                #   减速限到 ref_gov_dec（默认 2.0），加速仍用 ref_gov_acc（8.0）——
-                #   对称地把两者都压到 2.5 试过，反而更差（参考长期慢于飞机）。
-                _sp_new = float(np.linalg.norm(vg))
-                _sp_old = float(np.linalg.norm(state["v_ref"]))
-                _lim = args.ref_gov_acc
-                if _sp_new < _sp_old and float(getattr(args, "ref_gov_dec", 0.0) or 0.0) > 0.0:
-                    _lim = float(args.ref_gov_dec)
-                cap_dv = _lim * dtg
-                if ndv > cap_dv and ndv > 1e-9:
-                    vg = state["v_ref"] + dv / ndv * cap_dv
-            _v_prev = state.get("v_ref")
-            state["v_ref"] = vg
-            # arc-length mode: count what the reference actually travelled (after every clamp/limiter)
-            if args.ref_gov_along >= 2 and state.get("s_ref") is not None:
-                state["s_ref"] += float(np.linalg.norm(vg[:2])) * dtg
-            # 水平由调速器积分，竖直直接取限幅后的参考位置（已含 `--ref-max-speed-z-mps`）
-            state["p_ref"] = np.array([state["p_ref"][0] + vg[0] * dtg,
-                                       state["p_ref"][1] + vg[1] * dtg,
-                                       float(s.p[2])])
-            # ★ 不许切角：把 p_ref 拉回到规划点 radius 之内 ★
-            #   一阶滤波器在拐弯处内切，而柱子就在拐弯处。实测 missionA-qi-01：接触那一刻**指令**
-            #   自己的净空还有 +0.681 m，是飞机偏了 0.798 m 进去；但同一趟里指令净空 p1 只有 0.084 m、
-            #   8.3 % 的样本已经进了规划自己的 0.325 m 余量（验收档 pw-01 只有 0.19 %）——
-            #   也就是说调速器先把指令推进了柱子旁边，飞机再偏一点就撞。
-            #   限住 |p_ref − p_super| 就把切角量直接限住了。
-            if args.ref_gov_maxlag > 0.0:
-                dxy = state["p_ref"][:2] - p_super[:2]
-                nxy = float(np.linalg.norm(dxy))
-                if nxy > args.ref_gov_maxlag:
-                    state["p_ref"][:2] = p_super[:2] + dxy / nxy * args.ref_gov_maxlag
-            s.p = state["p_ref"].copy()
-            # `--ref-ff-gain` scales what the FCU is told to move at; the POSITION is unchanged, so a
-            # gain < 1 asks the position loop to do more of the work (which is the way to tell whether
-            # the overshoot comes from the feed-forward compounding with the position error).
-            _vmin = float(getattr(args, "ref_gov_min_mps", 0.0) or 0.0)
-            if _vmin > 0.0:
-                _nrm = float(np.linalg.norm(np.asarray(vg, float)[:2]))
-                if _nrm > 0.05 and _nrm < _vmin:
-                    vg[:2] = vg[:2] * (_vmin / _nrm)
-                    state["gov_floor_n"] = int(state.get("gov_floor_n", 0)) + 1
-            s.v = vg.copy() * float(args.ref_ff_gain)
-            state["_v_after_gov"] = float(np.linalg.norm(np.asarray(s.v, float)[:2]))
-            # ★ 加速度前馈（第 88 轮补）★ 以前这里是 `s.a = np.zeros(3)`，实测线上 |a| 恒等于 0。
-            #   现在发 v 的差分：由调速器自己的限速保证 |a| ≤ --ref-gov-acc，再按规划器上界钳一次。
-            _a = np.zeros(3)
-            if _v_prev is not None and dtg > 1e-6:
-                _a = (vg - _v_prev) / dtg
-                _amax = float(args.ref_ff_acc_max) if float(args.ref_ff_acc_max) > 0 else None
-                if _amax is not None:
-                    _n = float(np.linalg.norm(_a))
-                    if _n > _amax:
-                        _a = _a * (_amax / _n)
-            s.a = _a * float(args.ref_ff_gain)
         adv = s.p - prev_pub if prev_pub is not None else np.zeros(3)
         nadv = float(np.linalg.norm(adv))
-        # ★★ WHTF-NO-FOLD (2026-11-27 round 4) ★★ 交接处参考路径禁止"掉头"：
-        #   实测（23c/27b/28b/28c）每次换轨迹后参考都会在低速度下折向 120-180°，CUSP 5 次/趟，
-        #   同一时刻速度塌陷到 0.0-0.35 m/s。这里把这一拍的位移里"沿上一拍方向向后"的分量投影掉
-        #   （保留横向分量，所以拐弯仍然允许），并把速度前馈改成真实的 dp/dt，保证位置/速度自洽。
-        if int(getattr(args, "ref_no_fold", 0)) and nadv > 1e-3 and state.get("cusp_dprev") is not None:
-            _dp = np.asarray(state["cusp_dprev"], float)
-            _np = float(np.linalg.norm(_dp))
-            if _np > 1e-3:
-                _u = _dp / _np
-                _along = float(adv[:2] @ _u)
-                if _along < 0.0:
-                    _perp = adv[:2] - _along * _u
-                    s.p[0] = float(prev_pub[0]) + float(_perp[0])
-                    s.p[1] = float(prev_pub[1]) + float(_perp[1])
-                    _dtf = max(1e-3, now - float(state.get("last_pub_wall", now - 1.0 / max(1.0, args.cmd_rate))))
-                    s.v = np.zeros(3)
-                    s.v[:2] = _perp / _dtf
-                    s.a = np.zeros(3)
-                    adv = s.p - prev_pub
-                    nadv = float(np.linalg.norm(adv))
-                    state["fold_n"] = int(state.get("fold_n", 0)) + 1
-                    if state["fold_n"] in (1, 5, 20, 100, 500):
-                        print("NOFOLD #%d: suppressed a fold (|dp| %.3f m) at L(%.2f, %.2f)"
-                              % (state["fold_n"], nadv, float(s.p[0]), float(s.p[1])), flush=True)
         if nadv > 1e-3:
             state["last_dir"] = adv / nadv
         # ★★ CUSP WATCH（第 89 轮）：参考路径在腿中**掉头**的那一下 ★★
@@ -1643,14 +1060,6 @@ def main() -> int:
             state["gate_t0"] = None
         state["last_pub"] = s.p.copy()
         state["last_pub_t"] = now
-        # ★ 参考低通（第 20 轮，--ref-lp-tau；默认 0 = 关）★
-        #   依据 docs/FLIGHT-ANALYSIS.md §99.3–§102：交付档的 W6 零时移 p90 是 0.34 m，由约 0.08 m 记录
-        #   时基 + 沿航迹钟摆（p5 −0.19…−0.36）+ 横向 0.19 m 组成；九趟飞控参数手臂（§100–§102）
-        #   一个都没压下去。离线实验（_scratch/ref_smooth_ceiling.py）把**命令流**低通到
-        #   τ = 0.05–0.10 s 时，真值到命令的 p90 会降到 ~0.26 m —— 这个开关就是把那个低通放到
-        #   发布路径上，让飞控也收到更平滑的参考。
-        #   实现放在 src/whtf/ros/ref_lp.py（纯 numpy，可单测：scripts/test_ref_lp.py 断言
-        #   τ=0 严格直通、直流增益 1、无过冲、不超前、dt≤0 不动状态）。
         # WHTF-REF-WASHOUT (cont.): publish plan + decaying offset; offset rate capped.
         _wtau = float(getattr(args, "ref_washout_tau", 0.0) or 0.0)
         if _wtau > 0.0 and state.get("wash_off") is not None:
@@ -1674,59 +1083,12 @@ def main() -> int:
                 state["wash_off"] = None
         elif state.get("wash_off") is not None and float(getattr(args, "ref_washout_tau", 0.0) or 0.0) <= 0.0:
             state["wash_off"] = None
-        if int(getattr(args, "ref_faithful", 0)) and not state.get("is_hold"):
-            # WHTF-REF-FAITHFUL (Phase 1): publish SUPER's own velocity, only an acceleration limiter.
-            _dtf = max(1e-3, now - float(state.get("last_pub_t", now - 1.0 / max(1.0, args.cmd_rate))))
-            _vprev = state.get("faith_v")
-            _vcur = np.asarray(s.v, float).copy()
-            if _vprev is not None:
-                _dv = _vcur - np.asarray(_vprev, float)
-                _amax = float(getattr(args, "ref_gov_acc", 8.0) or 8.0) * _dtf
-                _n = float(np.linalg.norm(_dv[:2]))
-                if _n > _amax and _n > 1e-9:
-                    _vcur[:2] = np.asarray(_vprev, float)[:2] + _dv[:2] * (_amax / _n)
-            state["faith_v"] = _vcur
-            s.v = _vcur
-        state["_v_before_lp"] = float(np.linalg.norm(np.asarray(s.v, float)[:2]))
-        _tau = float(getattr(args, "ref_lp_tau", 0.0) or 0.0)
-        if _tau > 0.0:
-            st_lp = state.get("lp")
-            if st_lp is None:
-                st_lp = ref_lp.new_state(s.p, s.v, s.a)
-                state["lp"] = st_lp
-                state["lp_t"] = now
-            _dt = now - float(state.get("lp_t", now))
-            state["lp_t"] = now
-            p_pub, v_pub, a_pub, st_lp = ref_lp.update(st_lp, s.p, s.v, s.a, _tau, _dt)
-            state["lp"] = st_lp
-        else:
-            p_pub, v_pub, a_pub = ref_lp.pass_through(s.p, s.v, s.a)
-        # ★★ FINAL VELOCITY CONTINUITY (2026-11-27 round 8) ★★
-        #   The stages above (slew, hold, no-retract, governor) each rewrite (p,v).  MEASURED: at every
-        #   handover the published velocity made a 1 -> 0 m/s step (d/dt up to 100 m/s^2), which is what
-        #   the aircraft actually followed -- the corner stop.  This last stage takes whatever the stages
-        #   produced as DESIRED and emits a stateful, accel-limited (p,v) pair; when the limit binds it
-        #   integrates p from the limited v so the PVA it sends is self-consistent.
-        _fs = float(getattr(args, "ref_final_slew", 0.0) or 0.0)
-        if _fs > 0.0:
-            _prev = state.get("pub_prev")
-            if _prev is not None:
-                _p0, _v0 = _prev
-                _dt = max(1e-3, now - float(state.get("last_pub_t", now - 1.0 / max(1.0, args.cmd_rate))))
-                _a = _fs * _dt
-                _vdes = np.asarray(v_pub, float).copy()
-                _dv = _vdes - np.asarray(_v0, float)
-                _n = float(np.linalg.norm(_dv))
-                if _n > _a and _n > 1e-9:
-                    _vdes = np.asarray(_v0, float) + _dv * (_a / _n)
-                    _pnew = np.asarray(p_pub, float).copy()
-                    _pnew[:2] = np.asarray(_p0, float)[:2] + _vdes[:2] * _dt
-                    p_pub, v_pub, a_pub = _pnew, _vdes, np.zeros(3)
-                    state["final_slew_n"] = int(state.get("final_slew_n", 0)) + 1
-                    if state["final_slew_n"] in (1, 50, 500, 2000):
-                        print("FINAL-SLEW #%d: |dv| %.2f -> %.2f m/s (bind, |v| now %.2f m/s)"
-                              % (state["final_slew_n"], _n, _a, float(np.linalg.norm(_vdes[:2]))),
-                              flush=True)
+        # publish the planned (clamp/z-shaped) state directly (the old optional low-pass and
+        # final-slew stages were removed with their switches: both were off in the accepted arm).
+        p_pub = np.asarray(s.p, float).copy()
+        v_pub = np.asarray(s.v, float).copy()
+        a_pub = np.asarray(s.a, float).copy()
+
         state["pub_prev"] = (np.asarray(p_pub, float).copy(), np.asarray(v_pub, float).copy())
         try:
             state["pub_v"] = np.asarray(v_pub, float).copy()
@@ -1810,15 +1172,14 @@ def main() -> int:
                 _sv = float(np.linalg.norm(np.asarray(state.get("v_slew", np.zeros(3)), float)[:2]))
                 _pre_lp = float(np.linalg.norm(np.asarray(s.v, float)[:2]))
                 print("LOWSPEED raw=%.2f slew=%.2f pre_lp=%.2f final=%.2f age=%.2f hold=%d "
-                      "retract=%d gate=%d clamped=%d src=%s vslew=%.2f clamp=%d vclamp=%.2f vgov=%.2f vb_lp=%.2f dxyalong=%.2f un=%.2f dlast=%.2f leg=%d"
+                      "retract=%d gate=%d clamped=%d src=%s vslew=%.2f clamp=%d vclamp=%.2f dxyalong=%.2f un=%.2f dlast=%.2f leg=%d"
                       % (_refv, _sv, _pre_lp, _vrp,
                          (now - state["ref_wall"]) if state["ref_wall"] else -1.0,
                          1 if state.get("is_hold") else 0,
                          int(state.get("n_retract", 0)), int(state.get("gate_n", 0)),
                          int(state.get("_clamped", 0)), str(state.get("_src", "?")),
                          float(state.get("_v_after_slew", -1.0)), int(state.get("_clamp_hit", 0)),
-                         float(state.get("_v_after_clamp", -1.0)), float(state.get("_v_after_gov", -1.0)),
-                         float(state.get("_v_before_lp", -1.0)),
+                         float(state.get("_v_after_clamp", -1.0)),
                          float(state.get("gov_dxy_along", -999.0)), float(state.get("gov_un", -999.0)),
                          float(np.linalg.norm(np.asarray(s.p, float)[:2] - np.asarray(state["last_pub"], float)[:2]))
                          if state.get("last_pub") is not None else -1.0,

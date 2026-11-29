@@ -39,7 +39,6 @@ run_until_healthy.sh
 fly_speed_run.sh
 fly_hex.sh
 fly_hex2.sh
-fly_governor.sh
 run_accept.sh
 accept.py
 show_gate.py

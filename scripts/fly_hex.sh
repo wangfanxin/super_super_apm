@@ -80,7 +80,6 @@ export CORNER_SPEED=${CORNER_SPEED:-0.0}
 # 第 88 轮：与 max_vel 同步退到 2.8（3.0 时参考冻住/模型飞走，两张图都复现；见 INTEGRATION §74）
 export CORNER_MODE=${CORNER_MODE:-outgoing}
 export PRE_GOAL_M=${PRE_GOAL_M:-0}
-export GOAL_LOOKAHEAD_M=${GOAL_LOOKAHEAD_M:-0}
 # the launch leg from a hover: no speed cap now, because the PVA goal already carries 4 m/s at c1
 export ENTRY_MAX_MPS=${ENTRY_MAX_MPS:-0}
 export EXTRA_PARMS=${EXTRA_PARMS:-${ARDUPILOT_DIR}/params/guided_limits_fast.parm}
@@ -151,7 +150,6 @@ export GEOFENCE_M=${GEOFENCE_M:-13.0}
 #     KP 6 → 12：滞后 δ 在 2.8 m/s 时从 0.47 m 降到 0.23 m（原来被 clamp 掩盖着）。
 #   CORNER_SPEED 2.8 → 1.5：120° 拐角处半径 R=v²/max_acc，2.8 m/s 是 0.98 m ⇒ 路径外凸 1.3 m，
 #     围栏 12.0 − 1.3 − 跟踪 0.7 = 正好撞线（实测 cmd_x 到 11.31、truth 12.02）。1.5 m/s 时 R=0.28 m。
-export REF_GOV_KP=${REF_GOV_KP:-12.0}
 # ★ 参考加速度上限：试过 4.0，**更差，已回到 8.0**（第 88 轮补 3 的 A/B）★
 #   acc 4.0（kf1-01-01，配 13 m 围栏）：两圈飞完、10 过 2 败，但跟踪明显变差 ——
 #     规划停住 11.2 % → 23.1 %、沿航迹 p90 0.637 → 1.711 m、中位偏差 0.229 → 0.451 m、W6 p50 0.505。
@@ -182,23 +180,16 @@ export REF_MAX_MPS=${REF_MAX_MPS:-1.35}
 # so scripts/compare_truth.py can measure the clock map before the tap leaves the flight path.
 export SIM_STATE=${SIM_STATE:-1}
 export SIM_STATE_HZ=${SIM_STATE_HZ:-1000}
-export REF_GOV_ACC=${REF_GOV_ACC:-8.0}
 # 试过 2.0：**更差**（真值后退 7.5 → 16.4 m、W6 p90 0.433 → 1.007）⇒ 关（0 = 与加速同限 8.0）。
 #   连同对称 2.5（后退 9.1 m）一起看：**给参考的下降沿加阻尼两次都让飞机更荡**，
 #   说明瓶颈不在参考，而在姿态/角速率内环的相位滞后（下一层才该动那里）。
-export REF_GOV_DEC=${REF_GOV_DEC:-0.0}
 # 1 = 一阶投影：**实测最好**（ke1-01-01 W6 p50 0.266，横向 p50 0.106）。它的问题是在拐弯处停住
-#     （44 次/趟、19 次贴角点），所以配一个"不许停"的下限 REF_ALONG_FLOOR = 规划速度的 0.6。
 # 2 = 弧长同步：实测更差（ke3-01-01 W6 p50 0.314 / p90 0.911），而且没加追赶帽时会跑飞
 #     （ke2-01-01 参考 6 m/s、飞机到 y=68.9 m）。保留可用，默认关。
-export REF_GOV_ALONG=${REF_GOV_ALONG:-1}
-export REF_GOV_KS=${REF_GOV_KS:-4.0}
 # 下限试过 0.6（ke4-01-01）：那一趟 SUPER 把路线规划到了场外（cmd x 到 24.7 m），无法归因于这个下限，
 # 但也没有证据说它有用 —— 所以默认 0（关），开关保留。**当前生效的是 ke1-01-01 的实测最优组合**：
 #   mode 1 + 加速度前馈（W6 p50 0.266 / 横向 p50 0.106），inflation 2，max_acc 9。
-export REF_ALONG_FLOOR=${REF_ALONG_FLOOR:-0.0}
 # 参考最多比规划自己快 0.5 m/s（ke2-01-01：没有这个帽时参考被命令到 6 m/s，飞机飞出场地到 y=68.9 m）
-export REF_CATCHUP_MPS=${REF_CATCHUP_MPS:-0.5}
 # ★ 超前补偿（第 88 轮）★  位置环实测滞后 0.3-0.4 s ⇒ 参考必须是"0.35 s 以后的那个点"，
 #   否则飞机永远落后 v*0.4 ≈ 0.6 m（ja1-01-01 的 W6 p50 0.418 m、W4 擦碰 -0.097 m）。
 #   拐角不超前（规划转向 >1.5 rad/s 时 fade→0），所以不引入抄近道。
@@ -206,23 +197,16 @@ export REF_CATCHUP_MPS=${REF_CATCHUP_MPS:-0.5}
 #   ja1-02-02  lead 0.00 : W1 13/13, W1b 13/13 (worst 0.11 m), W6 p50 0.375 p90 0.827
 #   jb1-01-02  lead 0.35 : W1 13/13, W1b 13/13 (worst 0.08 m), W6 p50 0.552 p90 1.394
 # 机理：本机的残差主要是**横向**跟不上规划的蛇形，不是在航迹上落后；把一个沿航迹的关注点提前，
-# 只是让位置环要更大的速度，外冲反而更大。开关保留（--ref-lead-s / REF_LEAD_S），以后内环更快再说。
 # ★ 加速度前馈上限（第 88 轮补）★ 以前薄层把 a 恒发 0（实测 wire.csv 全程 |a| = 0.000），
 #   沿航迹残差 p90 0.61 m 就是它的形状。薄层现在发 a = dv/dt；这一行只是**二道保险**，
 #   真正的钳位在桥里（`--ff-acc-max` 由 scripts/cfg_envelope.py 从配置读，现在是 9.0）。
 #   改 max_acc 时这里跟着改（spec_check 会核对配置，桥会按配置钳）。
 # 薄层的加速度前馈上限 = 规划器自己的 max_acc（同一条 envelope，不再手写 9.0）
-export REF_FF_ACC_MAX=${REF_FF_ACC_MAX:-$FF_A}
-export REF_LEAD_S=${REF_LEAD_S:-0.0}
 # ★ 参考低通（第 20 轮）★  τ 秒；0 = 关（交付行为，逐字节不变）。
 #   依据 docs/FLIGHT-ANALYSIS.md §99.3–§102：W6 零时移 p90 0.34 m = 0.08 m 时基 + 沿航迹钟摆 + 横向 0.19 m；
 #   九趟飞控参数手臂（POS_P 1.5 / WP_ACC 6 / ARRIVE_M 1.0 等）都压不下去，而离线把命令流低通到
 #   τ=0.05–0.10 s 能把真值-命令 p90 降到 ~0.26 m。这个开关就是把那个低通放到发布路径上。
-#   单测：scripts/test_ref_lp.py（τ=0 严格直通、直流增益 1、无过冲、不超前、dt≤0 不动）。
 #   用法：REF_LP_TAU=0.08 bash _scratch/fly_arm.sh super_planner_hex.yaml <tag> 3 2
-export REF_LP_TAU=${REF_LP_TAU:-0.0}
-export REF_LEAD_TURN_RAD_S=${REF_LEAD_TURN_RAD_S:-1.5}
-export REF_GOV_MAXLAG=${REF_GOV_MAXLAG:-0.0}   # 0 = 不夹：夹回来的位移不在发布速度里
 # W4 must measure the trunk as the BOX it is below z_split 2.1 m: the flight height 2.0 m sits in it
 export BODY=${BODY:-box}
 # S1 (round 81): the arrival criterion is a 0.5 m SPHERE, so W1b must be scored at 0.5 m, not 1.5 m

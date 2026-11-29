@@ -176,38 +176,18 @@ for i in $(seq 1 "$ATTEMPTS"); do
 --ref-clamp-m ${REF_CLAMP_M:-1.2} \
 --ref-z-hold ${REF_Z_HOLD:-0} --ref-z-tol ${REF_Z_TOL:-0.20} --ref-z-latch-m ${REF_Z_LATCH_M:-1.60} \
 --entry-max-speed-mps ${ENTRY_MAX_MPS:-0} \
---goal-lookahead-m ${GOAL_LOOKAHEAD_M:-0.0} \
---goal-lead ${GOAL_LEAD:-0} \
---dispatch-lookahead ${DISPATCH_LOOKAHEAD:-0} --advance-lookahead-s ${ADVANCE_LOOKAHEAD_S:-0} --advance-max-m ${ADVANCE_MAX_M:-3.8} --advance-margin-m ${ADVANCE_MARGIN_M:-0.4} --resync-s ${RESYNC_S:-1.5} --pre-goal-m ${PRE_GOAL_M:-0} \
---goal-switch-yaw-gate-deg ${GOAL_SWITCH_YAW_GATE_DEG:-0} --goal-switch-yaw-gate-hold-s ${GOAL_SWITCH_YAW_GATE_HOLD_S:-1.0} --final-arrive-m ${FINAL_ARRIVE_M:-0.0} --pass-by-m ${PASS_BY_M:-0.0} \
+--resync-s ${RESYNC_S:-1.5} --pre-goal-m ${PRE_GOAL_M:-0} \
+--final-arrive-m ${FINAL_ARRIVE_M:-0.0} --pass-by-m ${PASS_BY_M:-0.0} \
 --pass-by-long-m ${PASS_BY_LONG_M:-0.0} \
---corner-carry-m ${CORNER_CARRY_M:-0} \
 --goal-pva ${GOAL_PVA:-0} --corner-speed ${CORNER_SPEED:-2.0} \
 --corner-mode ${CORNER_MODE:-outgoing} \
 --corner-speed-list "${CORNER_SPEED_LIST:-${CORNER_SPEED:-2.0}}" \
 --ref-no-retract ${REF_NO_RETRACT:-0} \
---ref-no-fold ${REF_NO_FOLD:-0} \
---ref-retract-dr ${REF_RETRACT_DR:-0} --ref-retract-dr-hold-s ${REF_RETRACT_DR_HOLD_S:-0.4} \
---ref-handover-gate ${REF_HANDOVER_GATE:-0} --ref-handover-gate-s ${REF_HANDOVER_GATE_S:-0.6} \
---ref-final-slew ${REF_FINAL_SLEW:-0} \
---ref-ff ${REF_FF:-0} \
---ref-gov-kp ${REF_GOV_KP:-0} \
---ref-gov-acc ${REF_GOV_ACC:-0} \
---ref-gov-maxlag ${REF_GOV_MAXLAG:-0} \
---ref-gov-along ${REF_GOV_ALONG:-0} \
---ref-gov-ks ${REF_GOV_KS:-4.0} \
---ref-gov-dec ${REF_GOV_DEC:-2.0} \
---ref-gov-min-mps ${REF_GOV_MIN:-0} --plan-debug ${PLAN_DEBUG:-0} --leg-debug ${LEG_DEBUG:-0} --ref-faithful ${REF_FAITHFUL:-0} --ref-washout-tau ${REF_WASHOUT_TAU:-0} --ref-washout-vmax ${REF_WASHOUT_VMAX:-0.15} --ref-gov-plan-feed ${REF_GOV_PLAN_FEED:-0} --ref-gov-plan-feed-ks ${REF_GOV_PLAN_FEED_KS:-4.0} \
---ref-along-floor ${REF_ALONG_FLOOR:-0} \
---ref-catchup-mps ${REF_CATCHUP_MPS:-0.5} \
---ref-lead-s ${REF_LEAD_S:-0} \
+--ref-washout-tau ${REF_WASHOUT_TAU:-0} --ref-washout-vmax ${REF_WASHOUT_VMAX:-0.15} \
 --ref-v-slew ${REF_V_SLEW:-0} --ref-z-offset-m ${REF_Z_OFFSET_M:-0} \
+--plan-debug ${PLAN_DEBUG:-0} --leg-debug ${LEG_DEBUG:-0} \
 --stale-s ${REF_STALE_S:-1.0} \
 --stale-resend-s ${STALE_RESEND_S:-0.8} --stale-resend-gap-s ${STALE_RESEND_GAP_S:-0.8} --stale-resend-max ${STALE_RESEND_MAX:-5} --stale-fail-s ${REF_STALE_FAIL_S:-3.0} \
---ref-lp-tau ${REF_LP_TAU:-0} \
---ref-ff-acc-max ${REF_FF_ACC_MAX:-0} \
---ref-lead-turn-rad-s ${REF_LEAD_TURN_RAD_S:-1.5} \
---ref-ff-gain ${REF_FF_GAIN:-1.0} \
 --super-odom /lio/robo/odom --super-cloud /lio/cloud_world \
 --world "$SIM_ROOT/worlds/${WORLD_NAME:-square15_forest.yaml}" $CALIB_ARG"
   elif [ "$WHAT" = "pvabench" ]; then
