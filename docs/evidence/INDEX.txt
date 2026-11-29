@@ -78,3 +78,12 @@ handover-audit-bl1c.png          handover audit
 bl1c-01-01_xyz-t.png             position vs time
 bl1c-01-01_-speed-t.png          speed vs time
 bl1b-01-01 (best Q2 run): Q2 -0.025 m, all rows pass, W4 CLEAR, exec p90 0.122, corner 0.162 (figures in .runs/missionA-bl1b-01-01)
+
+# 2026-12-01 t2配置（REF_BLEND_S=0.30 DP=0.15 DV=0.08）——1.35 m/s 稳定判据达成（连续两趟 Q2 PASS）
+sheet-t7a.png                   t7a contact sheet (1 lap, pos-only + sensitive ref-blend 0.30; H6 PASS, all rows pass, W4 CLEAR, **Q2 +0.010 PASS**, exec p90 0.098, corner p90 0.124, LIO p95 0.080, yaw p95 0.44)
+t7a-01-01_topdown.png           world-frame trajectory + clearance map
+phaset7a-clearance.png          clearance map: body-edge min +0.010 m at (7.89,-0.15) t=52.4 s; W4 +0.110 m; 0.00% samples <0
+planexec-t7a.png                plan vs execution
+handover-audit-t7a.png          handover audit
+t7a-01-01_xyz-t.png / _-speed-t.png / _-vnorm-t.png   time series
+t6b-01-01 (consecutive pass): H6 PASS, all rows pass, W4 CLEAR, Q2 -0.019 PASS (gate -0.020), exec p50 0.050
