@@ -68,3 +68,13 @@ final/nav100f-rest2rest.png          角点 rest2rest
 final/nav100f-handover.png           handover 审计
 final/nav100f-lowspeed.png           低速普查
 （对比：gov1 = 15/15/W4 CLEAR/exec 0.142；205a/b 基线 exec 0.121/0.130、Q2 −0.062/−0.047）
+
+# 2026-12-01 参考连续化（REF_BLEND_S=0.25）最佳干净趟
+sheet-bl1c.png                   bl1c contact sheet (1 lap, pos-only + ref-blend 0.25; H6 PASS, all rows pass, W4 CLEAR, Q2 -0.052, exec p90 0.112, corner 0.128)
+bl1c-01-01_topdown.png           world-frame trajectory + pillars (clearance map)
+phasebl1c-clearance.png          clearance map: body-edge min -0.052 m at (0.82,8.68) t=69.5 s; W4 point-vs-box +0.048 m
+planexec-bl1c.png                plan vs execution
+handover-audit-bl1c.png          handover audit
+bl1c-01-01_xyz-t.png             position vs time
+bl1c-01-01_-speed-t.png          speed vs time
+bl1b-01-01 (best Q2 run): Q2 -0.025 m, all rows pass, W4 CLEAR, exec p90 0.122, corner 0.162 (figures in .runs/missionA-bl1b-01-01)
