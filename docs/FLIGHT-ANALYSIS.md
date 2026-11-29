@@ -3723,3 +3723,31 @@ ROG-Map 命中更新新增 `raycasting/hit_dilation_cells`（默认 0）：每�
 ### 157.3 结论
 - 墙 ±14 = 定位杠杆（有效）；M1 单独 = 无收益；NAV100 = 待环境恢复后验证；
 - 当前不更新冻结 SPEC；下次飞行批次顺序：sanity 趟 → NAV100 2 趟（NAV48 对照）→ wall14 2 趟 → M2 决策。
+
+## 159. round 32 ROOT CAUSE：cleanup2 误删了「一直开启」的参考整形 governor（不是资源/环境）
+
+### 159.1 证据
+- 历史优质趟（205a/205b/208a/…）的 traj.log 首行都有：
+  `ref shaping: gov_kp=12.00 gov_acc=8.00 gov_dec=0.00 gov_along=1 cap=0.50 lead=0.00 lp_tau=0.000`
+- 这些值来自 canonical `scripts/fly_hex2.sh` 的 export 默认（REF_GOV_KP=12.0/ACC=8.0/ALONG=1/KS=4.0…）；
+  cleanup2 把 governor 代码 + 这些 export 一起当作「默认关实验」删掉了 → 之后每一趟都没有 governor，
+  实测 exec p90 0.121/0.130 → 0.30–0.35，W4/W6/P1 同步变差；旧薄层 A/B 因 launcher 也不再传 gov 参数而无效。
+- 恢复验证（gov1，旧薄层+launcher 恢复 gov 参数）：H6 PASS 25.4 ms、trk 0.211、exec 0.142、15/15、Q2 −0.046。
+- 修复：commit b47a2cb 恢复 pre-cleanup 薄层（含 governor）+ ref_lp.py + run_until_healthy 转发 --ref-gov-*/--ref-along-floor/--ref-catchup/--ref-lead。
+
+### 159.2 修复后确认（current code + governor，冻结图 c30b，NAV48/WIRE50）
+| 趟 | H6 | trk p90 | exec p90 | Q2 | 行 |
+|---|---|---|---|---|---|
+| 205a/205b（canonical 基线） | ✅ | 0.185/0.217 | 0.121/0.130 | −0.062/−0.047 | 15/15 |
+| gov1（修复验证） | ✅ 25.4ms | 0.211 | 0.142 | −0.046 | 15/15 |
+| curgov1 | ✅ 25.7ms | 0.236 | 0.170 | −0.152 | W4 FAIL |
+| curgov2 | ✅ 36.1ms | 0.253 | 0.205 | −0.132 | W1/W1b退化 |
+
+- 结论：governor 恢复把 exec 从 ~0.33 拉回 0.14–0.20，方向确认；但离 canonical 0.12 仍差，且 curgov1/2 W4 接触/任务退化。
+- 遗留差异：canonical fly_hex2.sh 还有 `REF_MAX_MPS=1.35`、`REF_GOV_MAXLAG/…` 等 export 尚未全部恢复到 launcher 默认（部分 arg 目前取 launcher 默认 6.0 等）；下一步逐项对齐后重飞 2 趟。
+- 另：本轮 H6 全部通过（max 36.1 ms），说明宿主随机 stall 与跟踪退化无关；governor 才是跟踪退化的根因。
+
+### 159.3 下一步（重启后）
+1. 恢复 canonical fly_hex2.sh 全部 REF_* export（REF_MAX_MPS=1.35、REF_GOV_MAXLAG=0、REF_LP_TAU=0、REF_LEAD_* 等），与 205a/208a 完全同参；
+2. 飞 2 趟 sanity：判据 15/15、exec_p90≤0.15、W4 CLEAR、Q2≥−0.07；
+3. 通过后继续 NAV100 对照 → 墙 ±14 复验 → M1/M2；再在保留 governor 前提下重做薄层瘦身（这次把 gov 标为 active）。
