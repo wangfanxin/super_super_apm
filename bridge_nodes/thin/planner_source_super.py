@@ -367,6 +367,21 @@ def main() -> int:
                     help="position-jump threshold that starts the cross-fade [m]")
     ap.add_argument("--ref-blend-dv", type=float, default=0.35,
                     help="velocity-jump threshold that starts the cross-fade [m/s]")
+    ap.add_argument("--ref-blend-vlow", type=float, default=0.0,
+                    help="if >0: cross-fade duration grows as speed drops below this value [m/s]")
+    ap.add_argument("--ref-blend-gain", type=float, default=0.5,
+                    help="growth factor for the speed-dependent blend duration (v=0 -> 1+gain, v>=vlow -> 1)")
+    # F1 CONTINUITY SHAPER (2026-12-01): publish-side synthesis of the reference with HARD |a| and |jerk|
+    # limits, integrated position-consistently from the shaped velocity, so the published (p,v,a) is one
+    # trajectory and no handover can inject a velocity/acceleration step.  Off by default (--ref-shape 0).
+    ap.add_argument("--ref-shape", type=int, default=0,
+                    help="1 = enable the publish-side continuity shaper (jerk/acc limited, position consistent)")
+    ap.add_argument("--ref-shape-a-max", type=float, default=6.0, help="[m/s^2] shaper acceleration limit")
+    ap.add_argument("--ref-shape-jerk-max", type=float, default=130.0, help="[m/s^3] shaper jerk limit")
+    ap.add_argument("--ref-shape-kp", type=float, default=8.0, help="[1/s] position-error -> velocity gain")
+    ap.add_argument("--ref-shape-kv", type=float, default=10.0, help="[1/s] velocity-error -> accel gain")
+    ap.add_argument("--ref-shape-v-max", type=float, default=0.0, help="[m/s] optional speed clamp (0=off)")
+    ap.add_argument("--ref-shape-lag-m", type=float, default=0.60, help="[m] log if the shaped point lags more")
     ap.add_argument("--ref-lead-s", type=float, default=0.0,
                     help="命令超前量（秒）：把 SUPER 的点沿它自己的速度方向外推这么多秒再喂给调速器。"
                          "为什么要它：本机位置环实测滞后 0.3-0.4 s，参考若就是'现在'，飞机永远"
@@ -2362,9 +2377,20 @@ def main() -> int:
                     state["blend_t0"] = now
                     state["blend_src"] = (_prev[0].copy(), _prev[1].copy(), _prev[2].copy())
                     state["blend_n"] = int(state.get("blend_n", 0)) + 1
+                    # FREEZE the duration (speed-dependent extension is decided once, at the trigger):
+                    # recomputing it every tick made the smoothstep weight non-monotone and the reference
+                    # oscillated (u1a: exec p90 0.694).
+                    _T0 = max(1e-3, float(args.ref_blend_s))
+                    _vlow0 = float(getattr(args, "ref_blend_vlow", 0.0) or 0.0)
+                    if _vlow0 > 0.0:
+                        _v0 = float(np.linalg.norm(np.asarray(v_pub, float)[:2]))
+                        _f0 = 1.0 + float(getattr(args, "ref_blend_gain", 0.5) or 0.5) * \
+                            max(0.0, (_vlow0 - _v0) / _vlow0)
+                        _T0 = _T0 * min(2.0, _f0)
+                    state["blend_T"] = _T0
                 if state.get("blend_t0") is not None:
                     _tau = now - state["blend_t0"]
-                    _T = max(1e-3, float(args.ref_blend_s))
+                    _T = float(state.get("blend_T") or max(1e-3, float(args.ref_blend_s)))
                     _w = min(1.0, max(0.0, _tau / _T))
                     _w = _w * _w * (3.0 - 2.0 * _w)
                     _sp, _sv, _sa = state["blend_src"]
@@ -2380,6 +2406,63 @@ def main() -> int:
             state["out_prev"] = (np.asarray(p_pub, float).copy(),
                                  np.asarray(v_pub, float).copy(),
                                  np.asarray(a_pub, float).copy())
+        # ---- F1 continuity shaper: hard |a|/|jerk| limits with a position-consistent integration ----
+        # The governor + blend shape the reference heuristically; on a handover they can still leave a
+        # step that the controller cannot follow (measured 8-16 m/s^2 equivalent).  This block re-synthesises
+        # the published reference from the shaped velocity so that (p, v, a) is ONE trajectory and the
+        # acceleration can only change at the jerk limit.  The position error to the plan is fed back through
+        # --ref-shape-kp only, so the shaper cannot silently become a slower plan (it catches back up).
+        if int(getattr(args, "ref_shape", 0) or 0):
+            _pt = np.asarray(p_pub, float).copy()
+            _vt = np.asarray(v_pub, float).copy()
+            _sp = state.get("shape_p")
+            if _sp is None:
+                state["shape_p"] = _pt.copy()
+                state["shape_v"] = _vt.copy()
+                state["shape_a"] = np.zeros(3)
+                state["shape_t"] = now
+                state["shape_viol"] = 0
+                state["shape_lag"] = 0.0
+            else:
+                _dt = min(max(now - state.get("shape_t", now), 1e-3), 0.05)
+                state["shape_t"] = now
+                _sv = np.asarray(state["shape_v"], float).copy()
+                _sa = np.asarray(state["shape_a"], float).copy()
+                _amax = max(1e-3, float(getattr(args, "ref_shape_a_max", 6.0) or 6.0))
+                _jmax = max(1e-3, float(getattr(args, "ref_shape_jerk_max", 130.0) or 130.0))
+                _kp = float(getattr(args, "ref_shape_kp", 8.0) or 0.0)
+                _kv = max(1e-3, float(getattr(args, "ref_shape_kv", 10.0) or 10.0))
+                # v2 (2026-12-01): PD on the tracking error PLUS the plan's own acceleration as a
+                # FEED-FORWARD term.  Without the a_ff the shaper lagged on every accelerated leg and
+                # the lag itself produced 20-30 m/s^2 command spikes (measured s8).  a_ff is clipped with
+                # the same limit, so the output can never exceed --ref-shape-a-max.
+                _at = np.asarray(a_pub, float).copy()
+                _ades = _at + _kp * (_pt - _sp) + _kv * (_vt - _sv)
+                _an = float(np.linalg.norm(_ades))
+                if _an > _amax:
+                    _ades = _ades * (_amax / _an)
+                _da = np.clip(_ades - _sa, -_jmax * _dt, _jmax * _dt)
+                _sa = _sa + _da
+                _an = float(np.linalg.norm(_sa))
+                if _an > _amax:
+                    _sa = _sa * (_amax / _an)
+                _sv = _sv + _sa * _dt
+                _sp = _sp + _sv * _dt + 0.5 * _sa * _dt * _dt
+                state["shape_p"], state["shape_v"], state["shape_a"] = _sp, _sv, _sa
+                _lag = float(np.linalg.norm((_pt - _sp)[:2]))
+                state["shape_lag"] = _lag
+                if _lag > float(getattr(args, "ref_shape_lag_m", 0.60) or 0.60):
+                    state["shape_viol"] = int(state.get("shape_viol", 0)) + 1
+                if state.get("shape_dbg") is None or (now - state["shape_dbg"]) > 5.0:
+                    state["shape_dbg"] = now
+                    print("   shape: |v| %.2f |a| %.2f lag %.3f m | dv %.3f m/s | viol %d"
+                          % (float(np.linalg.norm(_sv[:2])), _an, _lag,
+                             float(np.linalg.norm(_sv - state.get("shape_v_prev", _sv))),
+                             int(state.get("shape_viol", 0))), flush=True)
+                state["shape_v_prev"] = _sv.copy()
+                p_pub = _sp
+                v_pub = _sv
+                a_pub = _sa
         m = CmdMsg()
         m.header.stamp = node.get_clock().now().to_msg()
         m.header.frame_id = s.frame_id

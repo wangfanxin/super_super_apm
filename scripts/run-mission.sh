@@ -1094,7 +1094,11 @@ fi
 if [ "${BAG:-0}" = "1" ] || [ "${LIGHT:-0}" = "1" ]; then
     RECC_PID=""
 else
-    $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-cloud.py" --topic /lio/cloud_world --csv "$OUT/cloud.csv" \
+    if [ "${HEAVY_REC:-1}" = "1" ]; then
+        $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-cloud.py" --topic /lio/cloud_world --csv "$OUT/cloud.csv" \
+    else
+        echo "   recorders      : HEAVY_REC=0 -> /lio/cloud_world NOT recorded (accept.py does not need cloud.csv)" | tee -a "$OUT/manifest.json" >/dev/null 2>&1 || true
+    fi
         --decimate 40 --scans 3 > "$OUT/reccloud.log" 2>&1 &
     RECC_PID=$!
 fi

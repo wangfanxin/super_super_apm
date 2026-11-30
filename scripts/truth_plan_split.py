@@ -46,8 +46,9 @@ def main():
     a = ap.parse_args()
     d = run_dir(a.tag)
     tap = rows(os.path.join(d, "tap.csv"))
+    tap_tcol = "t_sim_us" if "t_sim_us" in (tap[0] if tap else {}) else "t_us"
     sp = rows(os.path.join(d, "setpoints.csv"))
-    t = np.array([float(r["t_sim_us"]) * 1e-6 for r in tap])
+    t = np.array([float(r[tap_tcol]) * 1e-6 for r in tap])
     tE = np.array([float(r["pe"]) for r in tap]); tN = np.array([float(r["pn"]) for r in tap]); tU = -np.array([float(r["pd"]) for r in tap])
     ts = np.array([float(r["t_sim_us"]) * 1e-6 for r in sp])
     cE = np.array([float(r["cmd_x"]) for r in sp]); cN = np.array([float(r["cmd_y"]) for r in sp])

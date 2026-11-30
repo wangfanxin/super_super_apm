@@ -366,6 +366,20 @@ void ROSWrapper::imuHandler(const sensor_msgs::msg::Imu::SharedPtr msg){
   imu_buffer_.push_back(data);
   last_timestamp_imu_ = data.secs;
 
+  // WHTF-LIO-PROBE (round 173): IMU ARRIVAL-AGE probe.  The publish probe below is inside the
+  // high-rate publish path; THIS one is at the entry of the callback, so the difference between the
+  // two log lines is the estimator/processing part and the line itself measures transport+queueing.
+  if (std::getenv("WHTF_LIO_PROBE") != nullptr) {
+    static const auto imu_probe_t0 = std::chrono::steady_clock::now();
+    static long imu_probe_n = 0;
+    if ((imu_probe_n++ % 400) == 0) {
+      const double imu_probe_ms = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - imu_probe_t0).count();
+      RCLCPP_INFO(this->get_logger(), "LIO_IMU t=%.1fms stamp=%.6f",
+                  imu_probe_ms, rclcpp::Time(msg->header.stamp).seconds());
+    }
+  }
+
   DynamicState imu_state, robo_state;
   if(eskf_->Predict(data, imu_state, robo_state)){
     nav_msgs::msg::Odometry odom_imu, odom_robo;
@@ -416,6 +430,19 @@ void ROSWrapper::imuHandler(const sensor_msgs::msg::Imu::SharedPtr msg){
       odom_robo.twist.twist.angular.z = robo_state.w(2);
     }
 
+    // WHTF-LIO-PROBE (round 73): env-gated timing probe.  Compares the node's steady-clock time with the
+    // IMU message stamp at the moment the high-rate odom is published, so the flight logs can separate
+    // transport/buffering delay from processing delay without changing any estimator behaviour.
+    if (std::getenv("WHTF_LIO_PROBE") != nullptr) {
+      static const auto probe_t0 = std::chrono::steady_clock::now();
+      const double probe_ms = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - probe_t0).count();
+      static long probe_n = 0;
+      if ((probe_n++ % 100) == 0) {
+        RCLCPP_INFO(this->get_logger(), "LIO_PROBE pub t=%.1fms stamp=%.6f",
+                    probe_ms, rclcpp::Time(msg->header.stamp).seconds());
+      }
+    }
     odom_imu.header.stamp = msg->header.stamp;
     odom_robo.header.stamp = msg->header.stamp;
     odom_imu.header.frame_id = "world";
