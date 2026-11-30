@@ -148,3 +148,9 @@
   2. 或缩小角点速度（已被禁止）/改地图几何；
   3. LIO 时基与尾差在高速下贡献增大，也需要继续压。
 - 下一步实验：`c30b_v20b`（max_vel 2.0、max_acc 8.0、max_jerk 30.0）+ ff 边界 acc 8 / vel 2.0，2 趟。
+
+### 9.6 2 m/s 第二次尝试（s26，max_acc 8 / max_jerk 30）：宿主 stall 阻断，无可评数据
+- 首次启动失败：arm 的 envelope 读取器要求 `hku_super/config/<SUPER_CONFIG>` 副本（已补 `c30b_v20b` 副本并提交 `cf600a0`）；
+- 之后连续 4 次尝试 **全部 H6 FAIL**（raycast MAX 1866–2908 ms）→ 宿主 VM 抢占，按规则不计证据；
+- 结论：**2 m/s 的“提高边界”方案尚未得到有效趟验证**；需要约 10 分钟的静默窗口才能跑完 2 趟。
+- 已有的 2 m/s 结论仍成立：**只改 max_vel 不够**（s25 有效趟 truth-plan p90 0.585、corner 0.853、loc 0.166、trk 0.477、W4 接触）。
