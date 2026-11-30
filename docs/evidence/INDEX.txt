@@ -96,3 +96,10 @@ planexec-g1a.png                plan vs execution
 handover-audit-g1a.png          handover audit
 g1a-01-01_xyz-t.png / _-speed-t.png / _-vnorm-t.png   time series
 g1a-01-01 (best Q2 so far): Q2 -0.002 m, all rows pass; g1b invalid (host stall) -> config needs repeat
+
+# 2026-12-01 框架验收基线（BRIDGE_INTERP=1 + BRIDGE_VSTEP=1 + inf3 + t2 blend，pos-only）
+sheet-s16.png        s16-01 contact sheet: H6 PASS, ALL rows pass, W4 CLEAR(+0.122 point-vs-box), Q2 body min +0.022 m, 0.00% negative samples
+                     truth-plan p50/p90 0.064/0.135, corner p90 0.174, loc p90 0.071, trk p90 0.096, F1 dv-violations 0, tour rest2rest 0
+                     s16-02 (consecutive): H6 PASS, all rows pass, truth-plan 0.075/0.153, corner 0.234, loc 0.081, trk 0.111
+s16-01-01_topdown.png / planexec-s16.png / handover-audit-s16.png / phases16-clearance.png / corner figs
+config: LIO kf4/vox0.25, planner c30b (inflation 3), REF_BLEND 0.30/0.15/0.08, BRIDGE_INTERP=1, BRIDGE_VSTEP=1, no PSC, no warmup

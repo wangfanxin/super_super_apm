@@ -183,13 +183,16 @@ for i in $(seq 1 "$ATTEMPTS"); do
 --corner-mode ${CORNER_MODE:-outgoing} \
 --corner-speed-list "${CORNER_SPEED_LIST:-${CORNER_SPEED:-2.0}}" \
 --ref-no-retract ${REF_NO_RETRACT:-0} \
+--goal-lead ${GOAL_LEAD:-0} --corner-carry-m ${CORNER_CARRY_M:-0} \
 --ref-washout-tau ${REF_WASHOUT_TAU:-0} --ref-washout-vmax ${REF_WASHOUT_VMAX:-0.15} \
 --ref-gov-kp ${REF_GOV_KP:-12.0} --ref-gov-acc ${REF_GOV_ACC:-8.0} --ref-gov-dec ${REF_GOV_DEC:-0.0} \
 --ref-gov-along ${REF_GOV_ALONG:-1} --ref-gov-ks ${REF_GOV_KS:-4.0} --ref-gov-maxlag ${REF_GOV_MAXLAG:-0} \
 --ref-gov-min-mps ${REF_GOV_MIN:-0} --ref-gov-plan-feed ${REF_GOV_PLAN_FEED:-0} --ref-gov-plan-feed-ks ${REF_GOV_PLAN_FEED_KS:-4.0} \
 --ref-along-floor ${REF_ALONG_FLOOR:-0.0} --ref-catchup-mps ${REF_CATCHUP_MPS:-0.5} --ref-lead-s ${REF_LEAD_S:-0.0} \
 --clr-gov-margin ${CLR_GOV_MARGIN:-0} --clr-gov-look-m ${CLR_GOV_LOOK_M:-0.40} \
---ref-v-slew ${REF_V_SLEW:-0} --ref-blend-s ${REF_BLEND_S:-0} --ref-blend-dp ${REF_BLEND_DP:-0.40} --ref-blend-dv ${REF_BLEND_DV:-0.35} --ref-z-offset-m ${REF_Z_OFFSET_M:-0} \
+--ref-v-slew ${REF_V_SLEW:-0} --ref-blend-s ${REF_BLEND_S:-0} --ref-blend-dp ${REF_BLEND_DP:-0.40} --ref-blend-dv ${REF_BLEND_DV:-0.35} --ref-blend-vlow ${REF_BLEND_VLOW:-0} --ref-blend-gain ${REF_BLEND_GAIN:-0.5} --ref-z-offset-m ${REF_Z_OFFSET_M:-0} \
+--ref-shape ${REF_SHAPE:-0} --ref-shape-a-max ${REF_SHAPE_A_MAX:-6.0} --ref-shape-jerk-max ${REF_SHAPE_JERK_MAX:-130.0} \
+--ref-shape-kp ${REF_SHAPE_KP:-8.0} --ref-shape-kv ${REF_SHAPE_KV:-10.0} --ref-shape-v-max ${REF_SHAPE_VMAX:-0} --ref-shape-lag-m ${REF_SHAPE_LAG_M:-0.60} \
 --plan-debug ${PLAN_DEBUG:-0} --leg-debug ${LEG_DEBUG:-0} \
 --stale-s ${REF_STALE_S:-1.0} \
 --stale-resend-s ${STALE_RESEND_S:-0.8} --stale-resend-gap-s ${STALE_RESEND_GAP_S:-0.8} --stale-resend-max ${STALE_RESEND_MAX:-5} --stale-fail-s ${REF_STALE_FAIL_S:-3.0} \

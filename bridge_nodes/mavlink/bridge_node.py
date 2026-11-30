@@ -91,6 +91,17 @@ class CmdRelay:
         self.ff_acc_zero_z = bool(ff_acc_zero_z)
         self._last_v = None
         self._last_a = None
+        # F1 (2026-12-01): the wire must carry the thin layer's own command sequence.  The relay used to
+        # send whatever sample was newest when its own 100 Hz tick fired, so a phase mismatch between the
+        # 100 Hz publisher and the tick RE-SENT a sample on one tick and SKIPPED one on the next.  A skip
+        # doubles the position step and the velocity step (measured 14-16 m/s^2 at the wire while the
+        # published /plan/cmd stream is smooth at <=6.3).  BRIDGE_INTERP=1 interpolates between the last
+        # two received samples at the tick time instead, so every sample is carried once, smoothly.
+        import os as _os
+        self.interp = (_os.environ.get("BRIDGE_INTERP", "0") == "1")
+        self._prev = None
+        self._prev_wall = None
+        self.vstep = (_os.environ.get("BRIDGE_VSTEP", "0") == "1")
         #: the trajectory the slew reference belongs to (see the per-axis clamp in `tick`)
         self._last_a_tid = None
         self.n_clamped_v = 0
@@ -152,6 +163,8 @@ class CmdRelay:
         v = np.array([m.velocity.x, m.velocity.y, m.velocity.z], dtype=float)
         a = np.array([m.acceleration.x, m.acceleration.y, m.acceleration.z], dtype=float)
         s = CmdSample(p, v, a, m.yaw, m.yaw_dot, m.trajectory_id, m.trajectory_flag, frame)
+        if self.newest is not None:
+            self._prev, self._prev_wall = self.newest, self.newest_wall
         self.newest = s
         self.newest_wall = time.monotonic()
         self.n_rx += 1
@@ -210,6 +223,14 @@ class CmdRelay:
         if self.next_t < now:                    # a long stall must not build a backlog of setpoints
             self.next_t = now + self.period
         s = self.newest
+        if self.interp and self._prev is not None and self.newest_wall > self._prev_wall:
+            import numpy as _np
+            _al = float((now - self._prev_wall) / (self.newest_wall - self._prev_wall))
+            _al = min(1.0, max(0.0, _al))
+            _p = (1.0 - _al) * _np.asarray(self._prev.p, float) + _al * _np.asarray(s.p, float)
+            _v = (1.0 - _al) * _np.asarray(self._prev.v, float) + _al * _np.asarray(s.v, float)
+            from planner.cmd_stream import CmdSample as _CS
+            s = _CS(_p, _v, _np.asarray(s.a, float), s.yaw, s.yaw_dot, s.trajectory_id, s.trajectory_flag, s.frame_id)
         yaw = s.yaw if self.yaw_rad is None else float(self.yaw_rad)
         # ---- the feed-forward clamps: velocity magnitude, acceleration magnitude, acceleration slew ----
         # A replan replaces the polynomial, so two consecutive 20 ms samples can be from different
@@ -270,6 +291,21 @@ class CmdRelay:
             from planner.cmd_stream import CmdSample as _CmdSample
             s = _CmdSample(_np.asarray(s.p, dtype=float), v, a, s.yaw, s.yaw_dot,
                            s.trajectory_id, s.trajectory_flag, s.frame_id)
+        if self.vstep and self.ff_acc_max > 0 and self.last_sent is not None:
+            import numpy as _np
+            _dt = self.period if getattr(self, "last_sent_wall", None) is None else float(now - self.last_sent_wall)
+            _dt = min(max(_dt, 0.25 * self.period), 0.5)
+            _v = _np.asarray(s.v, dtype=float)
+            _vp = _np.asarray(self.last_sent.v, dtype=float)
+            _d = _v - _vp
+            _n = float(_np.linalg.norm(_d))
+            _lim = self.ff_acc_max * _dt
+            if _n > _lim > 0:
+                _v = _vp + _d * (_lim / _n)
+                from planner.cmd_stream import CmdSample as _CS2
+                s = _CS2(_np.asarray(s.p, dtype=float), _v, _np.asarray(s.a, dtype=float), s.yaw,
+                         s.yaw_dot, s.trajectory_id, s.trajectory_flag, s.frame_id)
+                self.n_clamped_v += 1
         p_f = self.bridge.send_cmd(s, self.calib, yaw_rad=yaw, fields=self.fields)
         self.last_sent, self.last_sent_w, self.last_sent_wall = s, p_f, now
         self.last_flag = s.trajectory_flag
