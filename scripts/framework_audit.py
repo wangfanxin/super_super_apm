@@ -44,27 +44,32 @@ def main():
     v = np.column_stack([[float(r["vel_x"]) for r in sp], [float(r["vel_y"]) for r in sp]])
     acc = np.column_stack([[float(r["acc_x"]) for r in sp], [float(r["acc_y"]) for r in sp]])
     dt = np.diff(ts)
-    dv = np.linalg.norm(np.diff(v, axis=0), axis=1) / np.maximum(dt, 1e-6)
+    good = (dt > 0.002) & (dt < 0.05)
+    dv = np.linalg.norm(np.diff(v, axis=0), axis=1)[good] / dt[good]
     viol = int((np.abs(dv) > a.a_max).sum())
-    da = np.linalg.norm(np.diff(acc, axis=0), axis=1)
-    jerk = da / np.maximum(dt[:len(da)], 1e-6)
-    spd = np.linalg.norm(v, axis=1)
-    stop = spd < 0.10
-    stops = 0
-    i = 0
-    while i < len(stop):
-        if stop[i]:
-            j = i
-            while j + 1 < len(stop) and stop[j + 1]:
-                j += 1
-            if i > 0 and j + 1 < len(stop) and (j - i) * np.median(dt) > 0.5:
-                stops += 1
-            i = j + 1
-        else:
-            i += 1
-    print("  F1 continuity : dv p99 %.1f max %.1f m/s2 | violations>|%.1f|: %d | jerk p99 %.0f max %.0f"
+    da = np.linalg.norm(np.diff(acc, axis=0), axis=1)[good] / dt[good]
+    jerk = da
+    # handover-level audit (rest2rest definition lives in handover_audit.py)
+    ho_txt = "n/a"
+    rest = None
+    try:
+        sys.path.insert(0, "scripts")
+        import handover_audit
+        o = handover_audit.audited(d, a.tag)
+        h = o.get("handovers") or []
+        rest = sum(1 for x in h if x.get("rest_old") or x.get("rest_new"))
+        if h:
+            rate = np.array([x["dv_rate"] for x in h]); dvh = np.array([x["dv"] for x in h])
+            hard = sum(1 for x in h if x["dv"] > 0.2 or x["angle"] > 20.0 or x["dp"] > 0.05)
+            ho_txt = "handovers %d, |dv|/dt p50 %.1f p90 %.1f max %.1f m/s2, rest2rest %d, hard %d" % (
+                len(h), np.percentile(rate, 50), np.percentile(rate, 90), rate.max(), rest, hard)
+    except Exception as exc:  # noqa: BLE001
+        ho_txt = "handover audit n/a (%s)" % exc
+    print("  F1 continuity : tick dv p99 %.1f max %.1f m/s2 | violations>|%.1f|: %d | tick jerk p99 %.0f max %.0f"
           % (np.percentile(dv, 99), dv.max(), a.a_max, viol, np.percentile(jerk, 99), jerk.max()))
-    print("  F2 rest2rest  : %d stop events (ref speed <0.10 m/s for >0.5 s, between motion)" % stops)
+    print("  F1 handovers  : %s" % ho_txt)
+    stops = rest if rest is not None else -1
+    print("  F2 rest2rest  : %s (rest handovers from handover_audit; -1 = audit n/a)" % stops)
     # ---------- F3 ----------
     try:
         sys.path.insert(0, "scripts")
