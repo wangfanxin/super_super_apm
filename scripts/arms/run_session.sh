@@ -16,7 +16,7 @@ WARMUP=0 HEAVY_REC=0 SORTIES=${SORTIES:-2} LAPS=${LAPS:-1} CORNER_SPEED=${CORNER
 REF_BLEND_S=${REF_BLEND_S:-0.30} REF_BLEND_DP=${REF_BLEND_DP:-0.15} REF_BLEND_DV=${REF_BLEND_DV:-0.08} \
 REF_GOV_KP=${REF_GOV_KP:-12.0} \
 BRIDGE_INTERP=${BRIDGE_INTERP:-1} BRIDGE_VSTEP=${BRIDGE_VSTEP:-1} \
-BRIDGE_ARGS=${BRIDGE_ARGS:"--ff-acc-max 6.0 --ff-vel-max 1.35 --ff-acc-slew 130"} \
+BRIDGE_ARGS=${BRIDGE_ARGS:---ff-acc-max 6.0 --ff-vel-max 1.35 --ff-acc-slew 130} \
 SITL_MODEL=${SITL_MODEL:-x:sim/models/quad_1kg_250mm.json} \
 EXTRA_PARMS=${EXTRA_PARMS:-$PWD/fcu_interface/params/guided_limits_bench5_vert_agile.parm} \
 SUPER_CONFIG=${SUPER_CONFIG:-super_planner_hex_hs_cache_c30b.yaml} \
