@@ -28,7 +28,7 @@ sensor:
   points_per_scan: 20000
   range_min: 0.1
   range_max: 40.0
-  range_noise_sigma: 0.02
+  range_noise_sigma: 0.01
   range_resolution: 0.0
   blind_zone: 0.1
 imu:
