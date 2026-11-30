@@ -46,6 +46,9 @@ FAN="${FAN:-14561}"
 # for the LiDAR simulator, /sim/truth/odom + /clock + /sim/rtf for the supervisor/health checks, and writes
 # the tap-format CSV that scripts/accept.py reads.  No mavros, no tap in the flight path.
 TRUTH_SRC="${TRUTH_SRC:-simstate}"    # Phase 1b target state: SIM_STATE via our own client (D3)
+# the tap receiver used to live in sim/src/truth_rx.py; it is sim/legacy/truth_rx.py now.  TRUTH_SRC=tap
+# (model-time truth, no wall-clock reconstruction) must not fail just because of the move.
+TRUTH_RX_PY="$SIM/src/truth_rx.py"; [ -f "$TRUTH_RX_PY" ] || TRUTH_RX_PY="$SIM/legacy/truth_rx.py"
 PORT0="${PORT0:-5780}"
 PORT1="${PORT1:-5781}"
 PORT2="${PORT2:-5782}"
@@ -995,7 +998,7 @@ fi
             --seconds 0 > "$OUT/recimu.log" 2>&1 &
     fi
 else
-python3 "$SIM/src/truth_rx.py" --ros --moving --duration 0 --port $TAP --fanout $FAN \
+python3 "$TRUTH_RX_PY" --ros --moving --duration 0 --port $TAP --fanout $FAN \
     --fanout-decimate 6 --csv "$OUT/tap.csv" --save "$OUT/truth_report.txt" \
     > "$OUT/truth_rx.log" 2>&1 &
 RX_PID=$!

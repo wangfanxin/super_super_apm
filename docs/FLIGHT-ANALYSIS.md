@@ -4071,3 +4071,39 @@ C. 继续毫米级 A/B。
   LIO 参数（能降 LIO 但有接触）、点云密度（实时性不足）、地图挪柱（规划器重新选线，净空不变）。
 - 未尝试且风险可控的下一步：**更保守的横/纵向增益微调**（在干净宿主、单变量、小步，配 2 趟/组），或
   **把 rest2rest/DEFER 换段的参考跳变再限制**（目标：瞬态 cmd−EKF ≤0.10 m）。
+
+## 177. 2026-12-01 owner 决策后的离线基线与“跟踪优先”调参计划
+
+### 177.1 真值时间基（解决 delta；SIM_STATE 没有时间戳）
+- 核实：本版 ArduPilot 的 `SIM_STATE` 消息**没有时间字段**（只有四元数/角速度/加速度/lat-lon-alt/方差/vn-ve-vd），
+  所以“给 SIM_STATE 加时间”不可能靠改客户端实现；`ATTITUDE.time_boot_ms` 可估链路延迟，但**没有绝对锚点**
+  （SITL boot 相对 sim t=0 的偏置未知），只能得到相对量，无法把 tap 的 t_sim 归到真正的模型时间。
+- **采用（低改动、可立即用）**：切换到仓库内已有的 **patched-SITL truth tap**：`TRUTH_SRC=tap`，
+  使用 `build/sitl/bin/arducopter.tap-patched`（已在，2026-11-25 构建），由 `sim/legacy/truth_rx.py --ros`
+  以 **模型时间戳**（t_us 即仿真时间、1200 Hz）发布真值。这样 delta=0，LIO 指标 raw 即真实精度。
+- 顺带修复：`sim/src/truth_rx.py` 已移至 `sim/legacy/truth_rx.py`，`run-mission.sh` 的 TRUTH_SRC=tap 分支
+  现在按 `$SIM/src` → `$SIM/legacy` 回退查找（3 处调用点），否则该分支会静默起不来。
+- 注意：tap 模式与 accept.py 的兼容（tap.csv 的 t_us 即模型时间、无 truth_timebase.json）需在 T1 首趟确认。
+
+### 177.2 已改为基线（owner 指示）
+| 项 | 旧 | 新（基线 2026-12-01） |
+|---|---|---|
+| LIO | kf4 / vox0.25 | **kf6 / vox0.20**（`slam/config/livox_360.yaml` 永久修改；aligned p90 0.054–0.055、p95 0.057） |
+| 规划净空 | inflation_step 3 | **inflation_step 4**（`super_planner_hex_hs_cache_c30b_inf4.yaml`）——补偿“地图变清→规划贴柱”的耦合 |
+| 参考连续化 | 无 | **REF_BLEND_S=0.30 / DP=0.15 / DV=0.08**（t2） |
+| 飞控 | PSC 4.5/3.0 | **基线不加 PSC 微调**；pw1(5.0/3.3) 只作为 Q2 专项臂，pw3(4.7/3.2) 为中间臂 |
+
+### 177.3 跟踪优先（truth vs plan）调参顺序 —— 碰撞不作为判据
+判据统一用 `scripts/truth_plan_split.py`：`truth_cmd.abs p50/p90`、`geo p90`、`corner p90`、`loc/trk`；
+失效门仍是 H6（H6 失效趟不计）。每臂 2 趟有效。
+- **T1（基线）**：177.2 的组合，无 PSC 微调；目标：确认 tap 真值时间基正确 + 建立新基线（预期 truth-plan p50≈0.07、p90≈0.14–0.16）。
+- **T2（参考触发放宽）**：在 T1 上 `REF_BLEND_DP=0.20, DV=0.10`（触发更少 → 参考相位滞后更小），目标是压 p90 与 corner p90。
+- **T3（PSC 中间臂）**：T1 + `guided_limits_pw3.parm`（4.7/3.2），看 trk 是否回到 t7a 水平。
+- **T4（Q2 专项，最后做）**：T1 + `guided_limits_pw1.parm`（5.0/3.3）——只有当 T1–T3 把 truth-plan 压到目标后才回到 Q2 收口。
+- 通过标准（跟踪优先）：truth-plan p90 ≤ **0.12**（当前最好 0.144）、corner p90 ≤ **0.15**（当前最好 0.201）、loc p90 ≤0.09、trk p90 ≤0.11；
+  碰撞情况照常记录（W4/Q2），但**不作为本轮判据**。
+
+### 177.4 离线已完成
+- LIO 基线生效、inflation 4 配置就位（静态门 PASS、FROZEN PASS）；
+- tap 真值路径已修通（binary + receiver 回退），T1 模板 `_scratch/arm_t1.sh` 已就绪（TRUTH_SRC=tap）；
+- pw3 参数文件已建；`scripts/truth_plan_split.py` 已入库（commit 77785a2）。
