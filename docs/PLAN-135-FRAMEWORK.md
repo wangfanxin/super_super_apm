@@ -49,3 +49,12 @@
 - 暂停目标；
 - 项目框架检查与整理：清理失效开关/实验代码/_scratch、合并过期文档、`.runs/_invalid` 与旧证据清理、INDEX 更新；
 - 综合汇报（含 1.35 全套图、F1–F6 结论、2/4 m/s 规则与预期）。
+
+## 7. F4 决策更新（2026-12-01 16:20）：tap 模型时间真值暂不可用，回到 SIM_STATE + δ-aligned
+- 实跑 `TRUTH_SRC=tap` 两趟（t1a/t1b）都**单趟就能拖垮主机**：H1 RTF 0.53/0.73（gate 0.98–1.02）、H6 raycast MAX 187/159 ms；
+  原因：patched SITL 每模型步（~1200 Hz）发 UDP tap，truth_rx 逐行解析并把 /sim/truth/odom 喂给 lidar_imu，
+  比 SIM_STATE 路径（200 Hz 客户端 + 100 Hz odom）重得多；
+  同时 tap 模式的 tap.csv `t_us` 与 setpoints `t_sim_us`（LIO 模型时钟）存在 ~0.3 s 的未知映射，W6 直接 FAIL。
+- 结论：**真值仍用 SIM_STATE 路径**（RTF~1、accept 正常）；δ（~26–44 ms，真值侧收包墙钟重建偏差）用**每趟互相关估计 + δ-aligned 分析口径**处理；
+  tap 模型时间真值留作“性能优化后”的可选项（需要：tap 发布降频/多进程/时间基记录）。
+- 影响：F4 状态 = **部分解决**（时基偏差解释清楚、双报口径已定；链路 watchdog 仍待做）。
