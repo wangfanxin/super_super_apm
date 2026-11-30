@@ -87,3 +87,12 @@ planexec-t7a.png                plan vs execution
 handover-audit-t7a.png          handover audit
 t7a-01-01_xyz-t.png / _-speed-t.png / _-vnorm-t.png   time series
 t6b-01-01 (consecutive pass): H6 PASS, all rows pass, W4 CLEAR, Q2 -0.019 PASS (gate -0.020), exec p50 0.050
+
+# 2026-12-01 保守 PSC 微调臂（PSC_NE_VEL_P 5.0 / PSC_NE_POS_P 3.3，t2 blend 配置）最佳趟 g1a
+sheet-g1a.png                   g1a contact sheet (1 lap; H6 PASS, **all rows pass**, W4 CLEAR(+0.098), Q2 **-0.002 m** (gate -0.020, 2 cm??? actually 2 mm short), exec p50/90 0.055/0.124, corner p90 0.170, LIO p95 0.091, yaw p95 0.49)
+g1a-01-01_topdown.png           world-frame trajectory + clearance map
+phaseg1a-clearance.png          clearance: body-edge min -0.002 m at (6.01,0.30) t=53.2 s; W4 +0.098 m; 0.05% samples <0
+planexec-g1a.png                plan vs execution
+handover-audit-g1a.png          handover audit
+g1a-01-01_xyz-t.png / _-speed-t.png / _-vnorm-t.png   time series
+g1a-01-01 (best Q2 so far): Q2 -0.002 m, all rows pass; g1b invalid (host stall) -> config needs repeat
