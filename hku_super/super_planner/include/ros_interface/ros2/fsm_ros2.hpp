@@ -49,6 +49,7 @@ namespace fsm {
         rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
         rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
         rclcpp::Subscription<mars_quadrotor_msgs::msg::PositionCommand>::SharedPtr goal_pva_sub_;
+        rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr speed_cap_sub_;
 
         rclcpp::TimerBase::SharedPtr execution_timer_, replan_timer_, cmd_timer_;
         rclcpp::CallbackGroup::SharedPtr exec_cbk_group_, replan_cbk_group_, cmd_cbk_group_, goal_cbk_group_;
