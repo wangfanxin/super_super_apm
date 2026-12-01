@@ -110,6 +110,13 @@ class CmdRelay:
         # the *progress* of the forwarded reference (blend the sample toward the last sent one) until the
         # error falls back under `E_LO`.  ONE error budget, no per-speed tuning: the same rule slows the
         # reference on any map/any speed that the plant cannot follow.
+        # ---- COMMAND LEAD COMPENSATION (option C', owner "one method") ---------------------------------
+        # The measured closed-loop lag is ~0.4 s (ArduPilot velocity loop time constant; FLIGHT-ANALYSIS
+        # section 38.2).  The mission criteria compare truth with the PLAN, so that lag shows up directly as
+        # `deep(v) = tau * v`.  Instead of raising the loop gains (they are already at the stability limit:
+        # 5.8/3.6 was rejected), advance the command along its own velocity by `lead_s * v`: one TIME constant,
+        # the same for every speed, so the correction grows automatically with v and needs no per-speed tuning.
+        self.lead_s = float(_os.environ.get("BRIDGE_LEAD_S", "0.0"))
         self.gov = (_os.environ.get("BRIDGE_GOV", "0") == "1")
         self.gov_e_hi = float(_os.environ.get("BRIDGE_GOV_E_HI", "0.25"))
         self.gov_e_lo = float(_os.environ.get("BRIDGE_GOV_E_LO", "0.12"))
@@ -119,6 +126,7 @@ class CmdRelay:
         self._gov_s = 1.0
         self.gov_err = 0.0
         self.n_gov_slow = 0
+        self.n_lead = 0
         #: the trajectory the slew reference belongs to (see the per-axis clamp in `tick`)
         self._last_a_tid = None
         self.n_clamped_v = 0
@@ -323,6 +331,14 @@ class CmdRelay:
                 s = _CS2(_np.asarray(s.p, dtype=float), _v, _np.asarray(s.a, dtype=float), s.yaw,
                          s.yaw_dot, s.trajectory_id, s.trajectory_flag, s.frame_id)
                 self.n_clamped_v += 1
+        if self.lead_s > 0.0:
+            import numpy as _npl
+            _v = _npl.asarray(s.v, dtype=float)
+            _p = _npl.asarray(s.p, dtype=float) + self.lead_s * _v
+            from planner.cmd_stream import CmdSample as _CS4
+            s = _CS4(_p, _v, _npl.asarray(s.a, dtype=float), s.yaw, s.yaw_dot,
+                     s.trajectory_id, s.trajectory_flag, s.frame_id)
+            self.n_lead += 1
         if self.gov and self.last_sent is not None and self.bridge is not None:
             import numpy as _npg
             try:
