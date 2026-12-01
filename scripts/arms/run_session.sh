@@ -14,6 +14,13 @@ TAG_PREFIX=${TAG_PREFIX:-arm}
 if [ -n "${TARGET_V:-}" ]; then
   eval "$(python3 scripts/derive_envelope.py --v "$TARGET_V" --shell)"
 fi
+# PVA MODE (owner 2026-12-01): send position + velocity + acceleration through GUIDED (type_mask 0x0C00).
+# PVA=1 appends --fields posvelacc and switches to the PVA parm (WPNAV shaping limits raised to their max).
+if [ "${PVA:-0}" = "1" ]; then
+  BRIDGE_ARGS="${BRIDGE_ARGS:-} --fields posvelacc"
+  EXTRA_PARMS=${PVA_PARMS:-$PWD/fcu_interface/params/guided_limits_pva_2ms.parm}
+  export BRIDGE_ARGS EXTRA_PARMS
+fi
 if [ "${DRY_RUN:-0}" = "1" ]; then
   echo "DRY_RUN: TARGET_V=${TARGET_V:-} SUPER_CONFIG=${SUPER_CONFIG:-} CORNER_SPEED=${CORNER_SPEED:-} REF_MAX_MPS=${REF_MAX_MPS:-} EXTRA_PARMS=${EXTRA_PARMS:-} BRIDGE_ARGS=${BRIDGE_ARGS:-}"
   exit 0
@@ -40,6 +47,7 @@ SUPER_CONFIG=${SUPER_CONFIG:-super_planner_hex_hs_cache_c30b.yaml} \
 NAV_LEAD_S=${NAV_LEAD_S:-0.06} PASS_BY_M=${PASS_BY_M:-0.6} PASS_BY_LONG_M=${PASS_BY_LONG_M:-1.0} \
 REF_WASHOUT_TAU=2.0 REF_WASHOUT_VMAX=0.15 GOAL_PVA=1 CORNER_MODE=bisector \
 ARRIVE_M=0.3 PRE_GOAL_M=0.8 REF_NO_RETRACT=1 REF_MAX_MPS=${REF_MAX_MPS:-1.35} \
+CLR_GOV_MARGIN=${CLR_GOV_MARGIN:-0} CLR_GOV_LOOK_M=${CLR_GOV_LOOK_M:-0.40} \
 REF_Z_OFFSET_M=0.118 REF_Z_HOLD=2.0 REF_Z_TOL=0.005 REF_Z_LATCH_M=1.2 \
 NAV_GATE_MPS=15 NAV_SKIP_MAX=40 BAG=0 BAG_SPLIT=1 \
 bash scripts/fly_hex2.sh "$TAG_PREFIX" "$SORTIES" > _scratch/fly_${TAG_PREFIX}.log 2>&1
