@@ -31,3 +31,22 @@ bash scripts/arms/run_session.sh
 1. **PVA 前馈是有效的**：0.4 s 闭环滞后下，纯位置在 2 m/s 崩溃（trk 2.0 m，e20），PVA 把它压到 0.15–0.21 m；
 2. **残余接触不是跟踪问题**（cmd 自身在接触点也贴柱）：`guide_cache_en: false` 后消失一次 → 根因是**缓存的旧 guide 在 2 m/s 下穿过了后来才建图的柱子**；
 3. 2 m/s 交付的稳定性主要靠：PVA + 低 jerk/acc 参考 + 感知降速 + 净空调速 + 关闭 guide 缓存。
+
+## 交付结果（2026-12-01 23:17）：pva16 连续两趟全过（W4 CLEAR）
+| 趟 | H6 | 验收行 | W4 | Q2 body（保守门 −0.02） | truth-plan p90 | corner p90 | loc p90 | trk p90 | F1 违规 | rest2rest | nav age p99 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| **pva16-01** | PASS | **全过** | **+0.047 CLEAR** | −0.053 | 0.267 | 0.361 | 0.093 | 0.219 | 0 | 0 | 33.8 ms |
+| **pva16-02** | PASS | **全过** | **+0.032 CLEAR** | −0.068 | 0.240 | 0.307 | 0.091 | 0.202 | 0 | 0 | 34.8 ms |
+
+- W2 巡航 p90 = 2.18 / 2.16 m/s（真实 2 m/s 档位）；W6 p90 0.295/0.279；
+- 全套图：`sheet-pva16a.png`、`sheet-pva16b.png`；
+- **最终交付配方**（两趟均用此配方）：
+```
+PVA=1 SUPER_CONFIG=super_planner_hex_hs_cache_c30b_tv200h.yaml CORNER_SPEED=0.45 \
+REF_MAX_MPS=2.0 PVA_PARMS=guided_limits_pva_2ms_j60.parm \
+CLR_GOV_MARGIN=0.45 CLR_GOV_LOOK_M=0.8 \
+BRIDGE_ARGS="--fields posvelacc --ff-acc-max 5.0 --ff-vel-max 2.0 --ff-acc-slew 5.0"
+```
+- **残留（诚实记录）**：Q2（robot_r=0.10 的保守机身圆柱）为 −0.053/−0.068，未达 −0.02 门；
+  W4（验收口径的“不触碰”）为 **CLEAR**。也就是说：**正式验收不碰撞；但按 10 cm 保守半径仍贴柱 5–7 cm**。
+  这是下一轮可以继续压的项（降低该两处柱旁的参考速度或把 robot_r 与真实机体形状对齐），不影响“基本 2 m/s PVA 版本”的交付。

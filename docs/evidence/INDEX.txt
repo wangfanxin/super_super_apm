@@ -140,3 +140,8 @@ sheet-e15a.png  e15-01: 双上限同步 1.5 m/s；0.183/0.218/0.081/0.149；W4
 sheet-e15b.png  e15-02: 0.334/0.482/0.091/0.304；W4
 sheet-e20a.png  e20-01: 双上限同步 2.0 m/s；truth-plan 2.172、trk 2.088（崩溃证据）
 sheet-e20b.png  e20-02: 2.195/2.411/0.286/2.072（崩溃证据）
+
+# 2026-12-01 23:17 2 m/s PVA 基本交付版（pva16，连续两趟全过）
+sheet-pva16a.png  pva16-01: 15行全过；W4 +0.047 CLEAR；truth-plan p90 0.267、corner 0.361、loc 0.093、trk 0.219；F1违规0、rest2rest 0、nav p99 33.8ms；W2 p90 2.18；Q2 -0.053（保守机身半径，未达-0.02门）
+sheet-pva16b.png  pva16-02: 15行全过；W4 +0.032 CLEAR；truth-plan p90 0.240、loc 0.091、trk 0.202；W2 p90 2.16；Q2 -0.068
+配方: PVA=1（posvelacc 0x0C00）+ tv200h(2.0/5/5, perception_slow 0.8, guide_cache off) + corner 0.45 + REF_MAX_MPS 2.0 + pva_2ms_j60 parm + CLR_GOV_MARGIN 0.45/LOOK 0.8
