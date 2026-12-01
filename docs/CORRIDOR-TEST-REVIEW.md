@@ -1,0 +1,43 @@
+# 最终直线避障测试地图（5 m × 50 m 走廊）——待 owner 审阅
+
+生成器：`scripts/make_world_corridor.py`（可复现，种子 20261202）
+世界文件：`sim/worlds/corridor5x50.yaml`（**诊断世界，冻结 SPEC 的 forest_hex12.yaml 未动**）
+预览图：`docs/evidence/final/world-corridor5x50-preview.png`
+
+## 1) 几何（按你的要求）
+| 项 | 值 |
+|---|---|
+| 走廊 | x ∈ [−2.5, +2.5]（宽 **5 m**），y ∈ [−25, +25]（长 **50 m**） |
+| 外墙 | arena.walls x=±2.5、y=±25（LiDAR 射线会打到四周墙；floor 0 / ceiling 4.5）——保证 LIO 不丢 |
+| 柱子 | **214 根**，0.2 m 方柱（z<2.1）/ 0.2 m 圆柱（z>2.1，与冻结图一致），随机 yaw，1.0 m 网格，keep-prob 0.92，航点/停机坪 3×3 单元留空 |
+| 起飞点 | pad (0, −24)，spawn 同点，起飞高度 2.0 m |
+| 航点 | **只有两个**：start (0, −22, 2.0) → end (0, +22, 2.0)；laps=1 |
+| 飞行距离 | 44 m 直线（不含起降）；2 m/s 约 22 s 巡航 |
+
+## 2) 运行方式（审阅通过后）
+```
+WORLD_NAME=corridor5x50.yaml TOUR=world LAPS=1 SORTIES=2 GEOFENCE_M=60 \
+PVA=1 SUPER_CONFIG=super_planner_hex_hs_cache_c30b_tv200m.yaml CORNER_SPEED=0.45 \
+REF_MAX_MPS=2.0 PVA_PARMS=guided_limits_pva_2ms_j60.parm \
+BRIDGE_PVA_CONSISTENT=1 CLR_GOV_MARGIN=0.45 CLR_GOV_LOOK_M=0.8 \
+BRIDGE_ARGS="--fields posvelacc --ff-acc-max 5.0 --ff-vel-max 2.0 --ff-acc-slew 5.0" \
+bash scripts/arms/run_session.sh
+```
+注意：`GEOFENCE_M` 必须从 13 放大到 ≥60（走廊 50 m，否则 supervisor 会在 13 m 触发 geofence abort）。
+
+## 3) 查漏补缺（已考虑的坑）
+1. **环数/航点**：世界 `mission.corners` 只给 2 个点、`laps: 1`；薄层 `--tour world` 会直接使用它们（不再用 square tour）；`accept.py` 的 W1/W1b 航点数会从 world 读，预期 2。
+2. **geofence**：默认 13 m 会 abort → 运行环境 `GEOFENCE_M=60`（已加入 runner 透传）。
+3. **LiDAR 距离**：sensor range_max 40 m；50 m 走廊两端靠墙+柱，LIO 不会进入“无特征”区；两端外墙在 40 m 内可见。
+4. **航点 1 距离 pad 仅 2 m**：起飞后需要先垂直爬升到 2 m 再平飞 2 m 到 start WP；若审阅希望“start=pad 正上方”，可改为 (0,−23)（现为 −22，留 1 m 余量）。
+5. **终点**：到达 end WP 后由 supervisor 原地降落（走廊内），不会回到 pad；若你想“飞去再飞回”，可改成 3 个点或直接跑 2 遍（一趟去、一趟回）。
+6. **柱子覆盖中心线**：柱子在 x=0 也有（40 根），所以直线不是无障碍；这正是“直线避障是否更容易”的对照点。
+7. **测量口径**：建议把这趟的指标与 hex 的 pva25/pva16 对比：truth-plan p90、trk p90、W4、Q2、过冲事件（|v_fcu|>|v_cmd|+0.25 的次数/峰值）、规划速度剖面、每段加速度。
+8. **过冲已知原因**（本次已在 bridge 修复，待验证）：PVA 的 v/a 与位置参考不同步 → FCU 速度环被前馈“推过头”（详见下一条消息的分析）；本测试会用 `BRIDGE_PVA_CONSISTENT=1` 验证过冲是否消失。
+
+## 4) 需要你审阅确认的点
+- [ ] 走廊尺寸/墙位置（5×50，墙 x=±2.5、y=±25）
+- [ ] 柱子数量/密度（214 根、keep-prob 0.92、含中线柱子）
+- [ ] 航点位置（start (0,−22)、end (0,+22)）与起飞点 (0,−24)
+- [ ] 单程还是往返（现为单程；可加返回航点）
+- [ ] 是否允许该诊断世界进入正式测试（不改冻结 SPEC）
