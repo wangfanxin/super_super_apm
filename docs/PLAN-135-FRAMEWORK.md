@@ -163,3 +163,11 @@
 - 结论：**框架在跨 seed 上尚未稳定**——trk 随 seed 明显变化（0.160/0.276 vs 冻结 seed 的 0.096/0.111），corner p90 0.252–0.361 远高于 0.15；
 - F1/F2/F3/F4 的框架修复在跨 seed 下仍然成立（dv 违规 0、rest2rest≈0、无冻结、H6 可过）；
 - 下一步仍是“控制瞬态（trk）”，但需要在**冻结 seed** 上先用 2 m/s 迭代；多 seed 稳定化随后作为 4 m/s 前置条件。
+
+### 11. 2 m/s 迭代记录（2026-12-01 17:4x，暂停前收尾）
+- **v2i1（max_vel 2.0, max_acc 8, max_jerk 30）**：唯一 H6 有效趟 `v2i1-02-02` 仍 **H5/W1/W4/W6 失败**；
+  规划器日志出现大量 `[SUPER] PlanFromRest: Local start point is deeply occupied`（机器人位置进入膨胀障碍）→ 规划停摆，
+  真值最大半径 **243.5 m**（飞出场外）、supervisor 于 50 s 以 geofence/estimator 分歧 abort；LIO 在 35 s 后误差升到 0.06–0.15，65 s 后发散到 ~10 m（abort 后）。
+- **v2i2（max_vel 2.0, max_acc 10, max_jerk 40）**：两趟尝试均被宿主 stall 判 H6 失效（raycast MAX 3126 ms），无有效数据。
+- **2 m/s 结论（迭代中）**：不是单纯参数放大问题——**规划器“起点被占据”失稳**与高速下 trk/loc 放大同时出现；
+  需要：(a) 2 m/s 专用净空策略（inflation 降一档或让规划器在起点被占时回退），(b) 控制瞬态（trk）继续压低，(c) LIO 时基/尾差在高速下复核。
