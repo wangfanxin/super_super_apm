@@ -145,3 +145,8 @@ sheet-e20b.png  e20-02: 2.195/2.411/0.286/2.072（崩溃证据）
 sheet-pva16a.png  pva16-01: 15行全过；W4 +0.047 CLEAR；truth-plan p90 0.267、corner 0.361、loc 0.093、trk 0.219；F1违规0、rest2rest 0、nav p99 33.8ms；W2 p90 2.18；Q2 -0.053（保守机身半径，未达-0.02门）
 sheet-pva16b.png  pva16-02: 15行全过；W4 +0.032 CLEAR；truth-plan p90 0.240、loc 0.091、trk 0.202；W2 p90 2.16；Q2 -0.068
 配方: PVA=1（posvelacc 0x0C00）+ tv200h(2.0/5/5, perception_slow 0.8, guide_cache off) + corner 0.45 + REF_MAX_MPS 2.0 + pva_2ms_j60 parm + CLR_GOV_MARGIN 0.45/LOOK 0.8
+
+# 2026-12-02 00:16 2 m/s PVA 全套图（pva25，两趟全部验收行通过；perception_slow_vel 0.5 版本）
+sheet-pva25a.png  pva25-01: 15行全过；W4 +0.027 CLEAR；truth-plan p90 0.266、corner 0.374、loc 0.120、trk 0.180；Q2 -0.073（未达-0.02门）
+sheet-pva25b.png  pva25-02: 15行全过；W4 +0.085 CLEAR；truth-plan p90 0.298、corner 0.460、loc 0.098、trk 0.215；Q2 -0.015 PASS（-0.02门）
+配方: PVA=1 + tv200m(2.0/5/5, perception_slow_vel 0.5, guide off) + corner 0.45 + REF_MAX_MPS 2.0 + pva_2ms_j60 + CLR_GOV 0.45/0.8
