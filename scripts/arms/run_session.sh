@@ -9,6 +9,15 @@
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 TAG_PREFIX=${TAG_PREFIX:-arm}
+# ONE-RULE SPEED MODE (owner 2026-12-01): TARGET_V=<m/s> derives the whole envelope by similarity scaling
+# (scripts/derive_envelope.py): planner config, corner speed and bridge ff bounds.  DRY_RUN=1 only prints.
+if [ -n "${TARGET_V:-}" ]; then
+  eval "$(python3 scripts/derive_envelope.py --v "$TARGET_V" --shell)"
+fi
+if [ "${DRY_RUN:-0}" = "1" ]; then
+  echo "DRY_RUN: TARGET_V=${TARGET_V:-} SUPER_CONFIG=${SUPER_CONFIG:-} CORNER_SPEED=${CORNER_SPEED:-} BRIDGE_ARGS=${BRIDGE_ARGS:-}"
+  exit 0
+fi
 export LIO_LOGS=${LIO_LOGS:-/home/fanxin/whitf_runs}
 bash scripts/clean_harness.sh >/dev/null 2>&1
 rm -f /tmp/lio_avoid_sortie_super.lock

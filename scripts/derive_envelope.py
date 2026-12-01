@@ -51,7 +51,10 @@ def envelope(v):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--v", type=float, required=True, help="target cruise speed [m/s]")
+    ap.add_argument("--shell-only", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--write", default="", help="config basename to write (without .yaml)")
+    ap.add_argument("--shell", action="store_true",
+                    help="print shell exports (SUPER_CONFIG/CORNER_SPEED/BRIDGE_ARGS/TARGET_V) and write the config")
     ap.add_argument("--tilt-margin", type=float, default=0.85)
     ap.add_argument("--bank", type=float, default=BANK_DEG)
     a = ap.parse_args()
@@ -59,21 +62,37 @@ def main():
     tilt = G * math.tan(math.radians(a.bank))
     lam_max = math.sqrt(a.tilt_margin * tilt / A0)
     ok = e["lambda"] <= lam_max + 1e-9
-    print("target v            : %.3f m/s  (lambda = %.4f)" % (a.v, e["lambda"]))
-    print("derived max_vel     : %.3f m/s" % e["max_vel"])
-    print("derived max_acc     : %.3f m/s^2  (%.1f %% of g*tan%.0f = %.1f)"
-          % (e["max_acc"], 100.0 * e["max_acc"] / tilt, a.bank, tilt))
-    print("derived max_jerk    : %.3f m/s^3" % e["max_jerk"])
-    print("derived corner speed: %.3f m/s" % e["corner"])
-    print("ff bounds (bridge)  : --ff-vel-max %.3f --ff-acc-max %.3f --ff-acc-slew %.3f"
-          % (e["max_vel"], e["max_acc"], e["max_jerk"]))
-    print("similarity envelope : lambda<=%.3f -> v<=%.3f m/s at margin %.2f  => %s"
-          % (lam_max, lam_max * V0, a.tilt_margin, "FEASIBLE" if ok else "OUTSIDE (needs capability/geometry change)"))
-    if not ok:
+    _quiet = a.shell or getattr(a, "shell_only", False)
+    if not _quiet:
+        print("target v            : %.3f m/s  (lambda = %.4f)" % (a.v, e["lambda"]))
+    if not _quiet:
+        print("derived max_vel     : %.3f m/s" % e["max_vel"])
+    if not _quiet:
+        print("derived max_acc     : %.3f m/s^2  (%.1f %% of g*tan%.0f = %.1f)"
+              % (e["max_acc"], 100.0 * e["max_acc"] / tilt, a.bank, tilt))
+    if not _quiet:
+        print("derived max_jerk    : %.3f m/s^3" % e["max_jerk"])
+    if not _quiet:
+        print("derived corner speed: %.3f m/s" % e["corner"])
+    if not _quiet:
+        print("ff bounds (bridge)  : --ff-vel-max %.3f --ff-acc-max %.3f --ff-acc-slew %.3f"
+              % (e["max_vel"], e["max_acc"], e["max_jerk"]))
+    if not _quiet:
+        print("similarity envelope : lambda<=%.3f -> v<=%.3f m/s at margin %.2f  => %s"
+              % (lam_max, lam_max * V0, a.tilt_margin, "FEASIBLE" if ok else "OUTSIDE (needs capability/geometry change)"))
+    if not ok and not _quiet:
         need = (e["max_acc"] / (a.tilt_margin * tilt))
         need_bank = math.degrees(math.atan(e["max_acc"] / (a.tilt_margin * G)))
         print("  to fly this speed by similarity alone you would need bank >= %.1f deg (acc %.1f m/s^2)" % (need_bank, e["max_acc"]))
         print("  or a map with larger corner radii (R >= v^2/a_cap), see PLAN-135-FRAMEWORK section 12")
+    if a.shell:
+        name = "super_planner_hex_hs_cache_c30b_tv%03d" % int(round(a.v * 100))
+        a.write = name
+        print("export TARGET_V=%.4f" % a.v)
+        print("export SUPER_CONFIG=%s.yaml" % name)
+        print("export CORNER_SPEED=%.4f" % e["corner"])
+        print('export BRIDGE_ARGS="--ff-acc-max %.4f --ff-vel-max %.4f --ff-acc-slew %.4f"'
+              % (e["max_acc"], e["max_vel"], e["max_jerk"]))
     if a.write:
         assert "c30b" in BASELINE
         src = io.open(BASELINE, encoding="utf-8").read()
@@ -84,7 +103,8 @@ def main():
         for d in CONFIG_DIRS:
             p = os.path.join(d, a.write + ".yaml")
             io.open(p, "w", encoding="utf-8", newline="\n").write(out)
-            print("wrote", p)
+            if not _quiet:
+                print("wrote", p)
     return 0 if ok else 2
 
 
