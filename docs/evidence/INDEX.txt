@@ -103,3 +103,16 @@ sheet-s16.png        s16-01 contact sheet: H6 PASS, ALL rows pass, W4 CLEAR(+0.1
                      s16-02 (consecutive): H6 PASS, all rows pass, truth-plan 0.075/0.153, corner 0.234, loc 0.081, trk 0.111
 s16-01-01_topdown.png / planexec-s16.png / handover-audit-s16.png / phases16-clearance.png / corner figs
 config: LIO kf4/vox0.25, planner c30b (inflation 3), REF_BLEND 0.30/0.15/0.08, BRIDGE_INTERP=1, BRIDGE_VSTEP=1, no PSC, no warmup
+
+# 2026-12-01 10:56 多运行全套图（同一框架基线配置，不同 sortie = 不同随机"seed"）
+sheet-s16.png    s16-01-01: H6 PASS, all rows pass; truth-plan p50/p90 0.064/0.135, along 0.035/0.102, cross 0.036/0.110,
+                 geo 0.036/0.109, corner 0.074/0.174, loc 0.038/0.071, trk 0.045/0.096; F1 dv-violations 0, tour rest2rest 0,
+                 cmd margin p10 0.211 / min +0.074 / 0.00% negative; Q2 body margin +0.022; LIO raw p90 0.086 / aligned p90 0.062
+sheet-s16b.png   s16-02-01: H6 PASS, all rows pass; truth-plan 0.075/0.153, corner 0.092/0.234, loc 0.044/0.081, trk 0.050/0.111;
+                 cmd margin p10 0.247 / 0.00% negative; Q2 body margin -0.042 (known Q2 defect)
+sheet-s12.png    s12-01-01: H6 PASS, all rows pass; truth-plan 0.063/0.139, corner p90 0.190, loc 0.064, trk 0.105;
+                 LIO raw p90 0.069 / aligned p90 0.054
+s16-01-01_topdown.png / s16-02-01_topdown.png / s12-01-01_topdown.png
+phases16-01-clearance.png / phases16-02-clearance.png / phases12-01-clearance.png
+（每趟另有 planexec / handover-audit / corner / velocity / rest2rest / lowspeed / xyz-t / speed-t / vnorm-t）
+多 seed 诊断世界：sim/worlds/forest_hex12_seed22.yaml（seed 20240522，±14 m 墙，522 柱）与 seed23；首飞因宿主抢占 H6 失效，待静默窗口重飞。
