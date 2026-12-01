@@ -132,3 +132,11 @@ sheet-v14b.png  v14-02-01 (max_vel 1.4): H6 PASS, ALL rows pass; truth-plan 0.08
 # 2026-12-01 21:00 2 m/s 全套图（s25，planner max_vel=2.0 但薄层参考被 REF_MAX_MPS=1.35 钳住；图用于误差/LIO 分析）
 sheet-v20.png  s25-02-02: W4/W6 未过（H6 PASS）；truth-plan p90 0.551、corner 0.853、loc 0.162、trk 0.456；
                薄层指令速度 p90 1.35（REF_MAX_MPS 未放开）；LIO aligned p90 0.063、p95 0.067
+
+# 2026-12-01 21:33 最终复飞全套图（6 趟 H6 有效）
+sheet-r35a.png  r35-01: 15行全过；truth-plan p90 0.123、corner 0.137、loc 0.061、trk 0.095、F1违规0、LIO aligned p90 0.056（最佳趟）
+sheet-r35b.png  r35-02: W4；truth-plan 0.252、corner 0.285、trk 0.222（run方差）
+sheet-e15a.png  e15-01: 双上限同步 1.5 m/s；0.183/0.218/0.081/0.149；W4
+sheet-e15b.png  e15-02: 0.334/0.482/0.091/0.304；W4
+sheet-e20a.png  e20-01: 双上限同步 2.0 m/s；truth-plan 2.172、trk 2.088（崩溃证据）
+sheet-e20b.png  e20-02: 2.195/2.411/0.286/2.072（崩溃证据）
