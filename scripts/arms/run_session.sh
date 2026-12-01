@@ -15,7 +15,7 @@ if [ -n "${TARGET_V:-}" ]; then
   eval "$(python3 scripts/derive_envelope.py --v "$TARGET_V" --shell)"
 fi
 if [ "${DRY_RUN:-0}" = "1" ]; then
-  echo "DRY_RUN: TARGET_V=${TARGET_V:-} SUPER_CONFIG=${SUPER_CONFIG:-} CORNER_SPEED=${CORNER_SPEED:-} EXTRA_PARMS=${EXTRA_PARMS:-} BRIDGE_ARGS=${BRIDGE_ARGS:-}"
+  echo "DRY_RUN: TARGET_V=${TARGET_V:-} SUPER_CONFIG=${SUPER_CONFIG:-} CORNER_SPEED=${CORNER_SPEED:-} REF_MAX_MPS=${REF_MAX_MPS:-} EXTRA_PARMS=${EXTRA_PARMS:-} BRIDGE_ARGS=${BRIDGE_ARGS:-}"
   exit 0
 fi
 export LIO_LOGS=${LIO_LOGS:-/home/fanxin/whitf_runs}
