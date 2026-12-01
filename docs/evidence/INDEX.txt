@@ -123,3 +123,8 @@ sheet-mseed22.png  seed=20240522: H6 PASS（W4 未过）；truth-plan 0.096/0.23
 sheet-mseed23.png  seed=20240523: H6 PASS（W1/W4 未过）；truth-plan 0.112/0.327、corner 0.361、loc 0.124、trk 0.276；
                    F1 dv 违规 0、tour rest2rest 1；LIO raw p90 0.063 / aligned p90 0.100
 （两趟各自含 topdown/planexec/handover/corner/velocity/rest2rest/lowspeed/timeseries/clearance 全套图）
+
+# 2026-12-01 20:17 速度边界证据（仅 max_vel 变化）
+sheet-v14a.png  v14-01-01 (max_vel 1.4): H6 PASS, ALL acceptance rows pass; truth-plan 0.085/0.168, corner 0.102/0.275, loc 0.048/0.081, trk 0.058/0.119
+sheet-v14b.png  v14-02-01 (max_vel 1.4): H6 PASS, ALL rows pass; truth-plan 0.080/0.244, corner 0.101/0.342, loc 0.047/0.081, trk 0.055/0.204
+边界: 1.35-1.40 可复现; 1.45 trk 0.21; 1.50 trk 0.26 -> 闭环带宽限制
