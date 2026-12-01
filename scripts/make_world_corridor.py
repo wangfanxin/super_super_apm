@@ -1,24 +1,23 @@
 #!/usr/bin/env python3
 """make_world_corridor.py -- build the owner's final straight-corridor test world (for review, not flying yet).
 
-Spec from the owner (2026-12-02):
-  * a big straight corridor, 5 m wide and 50 m long;
-  * pillars generated the same way as the hexagon world (1 m pitch, 0.2 m square below z=2.1, random yaw,
-    waypoint/pad keep-out cells);
-  * the mission has ONLY two waypoints: one at each end (fly from one end to the other);
-  * four outer bounding walls (a 5 x 50 box) so the LiDAR never loses geometry.
+Spec from the owner (2026-12-02, revised): the big straight corridor is 5 m wide and 50 m long; the pillars
+must be generated **the same way as the hexagon world** — i.e. NOT on a lattice: one candidate per 1 m cell,
+its centre drawn UNIFORMLY AT RANDOM inside that cell, random yaw, cell(s) of the waypoints kept empty, pad
+kept clear, no overlapping pillars.  Mission has only two waypoints (one at each end) and the four box walls
+keep the LiDAR fed so the LIO never loses geometry.
 
 Writes:  sim/worlds/corridor5x50.yaml
         docs/evidence/final/world-corridor5x50-preview.png
-Use:     WORLD_NAME=corridor5x50.yaml bash scripts/arms/run_session.sh   (after owner review)
+Use:     WORLD_NAME=corridor5x50.yaml TOUR=world LAPS=1 GEOFENCE_M=60 bash scripts/arms/run_session.sh
 This is a DIAGNOSTIC world; the frozen SPEC world (forest_hex12.yaml) is untouched.
 """
 import io
-import json
 import math
 import os
 import random
 
+import numpy as np
 import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,32 +31,34 @@ HALF_L = 25.0         # corridor half length (y in [-25, 25]   -> walls at +-25)
 PAD = (0.0, -24.0)    # takeoff pad near the south end
 WP_S = (0.0, -22.0)   # start waypoint (south)
 WP_N = (0.0, 22.0)    # end waypoint (north)
-PITCH = 1.0
-PAD_CLEAR = 0.35
-KEEPOUT_NEIGH = 1     # empty cells within this many cells of a waypoint cell (same spirit as hex world)
-KEEP_PROB = 0.92      # pillar occupancy probability per eligible cell (hex world is dense in its field)
-PILLAR_R = 0.10
+PITCH = 1.0           # SPEC S2 cell size (same as the hex world)
+PAD_CLEAR = 0.35      # same as the hex world
+KEEPOUT_NEIGH = 1     # empty 3x3 block around a waypoint cell (owner's round-87 revision)
+PILLAR_R = 0.10       # SPEC S2: 0.2 m square below z_split
+OVERLAP_M = 0.02      # same minimum surface gap as the hex world
+JITTER_FRAC = 0.95    # centre uniform inside this fraction of its cell (hex generator draws the full cell)
 Z0, Z1 = 0.0, 4.2
 SEED = 20261202
 
 
-def cell(p):
-    x, y = p
-    return (int(math.floor(x / PITCH)), int(math.floor(y / PITCH)))
+def cells_xy():
+    """cell (i,j) centres; the corridor is 5 cells wide and 49 cells long at 1 m pitch."""
+    xs = [-HALF_W + 0.5 + k * PITCH for k in range(int((2 * HALF_W) / PITCH))]     # -2..+2
+    ys = [-HALF_L + 0.5 + k * PITCH for k in range(int((2 * HALF_L) / PITCH) - 1)]  # -24..+24
+    return [(x, y) for x in xs for y in ys]
 
 
-def cells_within(c0, r):
-    out = set()
-    for dx in range(-r, r + 1):
-        for dy in range(-r, r + 1):
-            out.add((c0[0] + dx, c0[1] + dy))
-    return out
+def cell_of(x, y):
+    # column index k: x = -HALF_W + 0.5 + k*PITCH  -> k = (x + HALF_W - 0.5)/PITCH
+    i = int(math.floor((x + HALF_W) / PITCH))
+    j = int(math.floor((y + HALF_L) / PITCH))
+    return (i, j)
 
 
 def main():
     tpl = yaml.safe_load(io.open(TEMPLATE, encoding="utf-8"))
     w = dict(tpl)
-    rng = random.Random(SEED)
+    rng = np.random.default_rng(SEED)
 
     w["spawn"] = {"x": PAD[0], "y": PAD[1], "z": 0.205, "yaw_deg": 0.0}
     w["pad"] = {"x": PAD[0], "y": PAD[1], "radius": 0.35, "height": 0.205}
@@ -71,50 +72,69 @@ def main():
     }
     w.pop("mission_b", None)
 
-    wp_cells = {cell(WP_S), cell(WP_N), cell(PAD)}
+    # ---- keep-out cells: what the hex generator calls the waypoint/pad keep-out block ----
+    wp_keep = {cell_of(WP_S[0], WP_S[1]), cell_of(WP_N[0], WP_N[1]), cell_of(PAD[0], PAD[1])}
     keep = set()
-    for c in wp_cells:
-        keep |= cells_within(c, KEEPOUT_NEIGH)
+    for (ci, cj) in wp_keep:
+        for di in range(-KEEPOUT_NEIGH, KEEPOUT_NEIGH + 1):
+            for dj in range(-KEEPOUT_NEIGH, KEEPOUT_NEIGH + 1):
+                keep.add((ci + di, cj + dj))
 
-    pillars = []
-    ny = int((HALF_L * 2) / PITCH) - 1
-    nx = int((HALF_W * 2) / PITCH)
-    for iy in range(ny + 1):
-        y = -HALF_L + 0.5 + iy * PITCH
-        for ix in range(nx):
-            x = -HALF_W + 0.5 + ix * PITCH
-            if cell((x, y)) in keep:
+    # ---- placement: ONE candidate per cell, uniform INSIDE the cell (hex-world rule) ----
+    # A candidate is re-drawn (bounded number of tries) until it (a) stays inside the corridor,
+    # (b) keeps PAD_CLEAR from the pad, (c) does not overlap another pillar (same OVERLAP_M as the hex world).
+    placed = []
+    cell_centres = cells_xy()
+    cells = [c for c in cell_centres if cell_of(c[0], c[1]) not in keep]
+    for (cx, cy) in cells:
+        lo_x = cx - 0.5 * PITCH * JITTER_FRAC
+        lo_y = cy - 0.5 * PITCH * JITTER_FRAC
+        for _ in range(100):
+            x = lo_x + rng.random() * PITCH * JITTER_FRAC
+            y = lo_y + rng.random() * PITCH * JITTER_FRAC
+            if abs(x) > HALF_W - PILLAR_R - 0.02 or abs(y) > HALF_L - PILLAR_R - 0.02:
                 continue
             if math.hypot(x - PAD[0], y - PAD[1]) < PAD_CLEAR + 0.5:
                 continue
-            if rng.random() > KEEP_PROB:
+            ok = True
+            for p in placed:
+                # square-vs-square surface gap: use half side PILLAR_R for both
+                if abs(p["x"] - x) < 2 * PILLAR_R + OVERLAP_M and \
+                   abs(p["y"] - y) < 2 * PILLAR_R + OVERLAP_M:
+                    ok = False
+                    break
+            if not ok:
                 continue
-            pillars.append({"x": round(x, 4), "y": round(y, 4), "r": PILLAR_R,
-                            "z0": Z0, "z1": Z1, "yaw_deg": round(rng.uniform(0.0, 90.0), 1)})
-    w["pillars"] = pillars
+            placed.append({"x": round(float(x), 4), "y": round(float(y), 4), "r": PILLAR_R,
+                           "z0": Z0, "z1": Z1, "yaw_deg": round(float(rng.uniform(0.0, 90.0)), 1)})
+            break
+    w["pillars"] = placed
     w["v2"] = {
         "mode": "random-nolane-wp-cell-keepout",
         "seed": SEED,
         "pitch": PITCH,
-        "cols": nx,
+        "cols": int(2 * HALF_W / PITCH),
         "pad_clear": PAD_CLEAR,
-        "overlap_m": 0.02,
+        "overlap_m": OVERLAP_M,
         "hex_radius_m": None,
         "laps": 1,
-        "waypoint_cells_empty": [list(cell(WP_S)), list(cell(WP_N))],
+        "waypoint_cells_empty": [list(cell_of(*WP_S)), list(cell_of(*WP_N))],
         "keepout_neigh": KEEPOUT_NEIGH,
+        "jitter_frac": JITTER_FRAC,
+        "placement": "one candidate per 1 m cell, centre uniform inside the cell (same rule as the hex world)",
         "corridor": {"half_width_m": HALF_W, "half_length_m": HALF_L,
                      "pad": list(PAD), "waypoints": [list(WP_S), list(WP_N)],
                      "spec": "owner final straight-line avoidance test, 5x50 m"},
     }
 
-    header = ("# GENERATED by scripts/make_world_corridor.py (owner final straight-line test, 2026-12-02)\n"
-              "# 5 m x 50 m corridor, walls at x=+-2.5 and y=+-25, pitch 1.0 m, pillar 0.2 m box below z=2.1,\n"
-              "# random yaw, waypoint/pad keep-out cells. Mission has exactly 2 waypoints (one per end).\n"
+    header = ("# GENERATED by scripts/make_world_corridor.py (owner final straight-line test, 2026-12-02 rev2)\n"
+              "# 5 m x 50 m corridor, walls at x=+-2.5 and y=+-25, 1 m cells, pillar 0.2 m box below z=2.1,\n"
+              "# RANDOM centre inside each cell + random yaw (same placement rule as the hex world),\n"
+              "# waypoint/pad keep-out cells, pad clear. Mission has exactly 2 waypoints (one per end).\n"
               "# DIAGNOSTIC world: the frozen SPEC world forest_hex12.yaml is NOT modified.\n")
     io.open(OUT, "w", encoding="utf-8", newline="\n").write(
         header + yaml.safe_dump(w, sort_keys=False, allow_unicode=True, width=200))
-    print("wrote", OUT, "with", len(pillars), "pillars")
+    print("wrote", OUT, "with", len(placed), "pillars")
 
     # ---- preview ----
     import matplotlib
@@ -122,14 +142,12 @@ def main():
     import matplotlib.pyplot as plt
     from matplotlib.patches import Rectangle, Polygon
     fig, ax = plt.subplots(figsize=(7, 16))
-    # corridor walls
     ax.add_patch(Rectangle((-HALF_W, -HALF_L), 2 * HALF_W, 2 * HALF_L, fill=False, lw=2.0))
-    for p in pillars:
+    for p in placed:
         th = math.radians(p["yaw_deg"])
         c, s = math.cos(th), math.sin(th)
-        pts = []
-        for dx, dy in ((-p["r"], -p["r"]), (p["r"], -p["r"]), (p["r"], p["r"]), (-p["r"], p["r"])):
-            pts.append((p["x"] + c * dx - s * dy, p["y"] + s * dx + c * dy))
+        pts = [(p["x"] + c * dx - s * dy, p["y"] + s * dx + c * dy)
+               for dx, dy in ((-p["r"], -p["r"]), (p["r"], -p["r"]), (p["r"], p["r"]), (-p["r"], p["r"]))]
         ax.add_patch(Polygon(pts, closed=True, fc="0.35", ec="none"))
     ax.plot([WP_S[0], WP_N[0]], [WP_S[1], WP_N[1]], "--", color="tab:blue", lw=1.2, label="mission (2 WP)")
     ax.plot(WP_S[0], WP_S[1], "o", color="tab:green", ms=9, label="start WP")
@@ -140,7 +158,7 @@ def main():
     ax.set_aspect("equal")
     ax.set_xlabel("x [m]")
     ax.set_ylabel("y [m]")
-    ax.set_title("corridor5x50 diagnostic world: %d pillars, 5 m x 50 m, 2 waypoints" % len(pillars))
+    ax.set_title("corridor5x50 rev2: %d pillars, random-in-cell placement, 5 m x 50 m, 2 WP" % len(placed))
     ax.legend(loc="upper right", fontsize=8)
     fig.tight_layout()
     os.makedirs(os.path.dirname(PREVIEW), exist_ok=True)
