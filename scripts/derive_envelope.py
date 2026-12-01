@@ -48,11 +48,45 @@ def envelope(v):
             "max_jerk": lam ** 3 * J0, "corner": lam * C0}
 
 
+
+
+def write_parm(v, name, lam):
+    """One method for the CLOSED LOOP too: time-scale the controller with the same lambda.
+
+    Frequency-scaling of a PID when time is compressed by lambda (tau -> tau/lambda):
+        Kp -> lambda*Kp, Ki -> lambda^2*Ki, Kd -> Kd/lambda.
+    The baseline flight parm (bench5_vert_agile) already carries PSC_NE_POS_P 3.0 / PSC_NE_VEL_P 4.5 /
+    PSC_NE_VEL_I 1.3 / PSC_NE_JERK 130 / ATC_ANG_*_P 10 / ATC_RAT_*_P 0.16 / _I 0.16 / _D 0.005.
+    """
+    import math
+    base = "fcu_interface/params/guided_limits_bench5_vert_agile.parm"
+    txt = io.open(base, encoding="utf-8").read()
+    lines = ["", "# ===== DERIVED by scripts/derive_envelope.py --v %.4f (lambda %.4f): ONE-rule loop time scaling =====" % (v, lam),
+             "# PID frequency scaling: Kp*lambda, Ki*lambda^2, Kd/lambda; limits scale with the same lambda.",
+             "PSC_NE_POS_P %.3f" % (3.0 * lam),
+             "PSC_NE_VEL_P %.3f" % (4.5 * lam),
+             "PSC_NE_VEL_I %.3f" % (1.3 * lam * lam),
+             "PSC_NE_JERK %.2f" % (130.0 * lam ** 3),
+             "ATC_ANG_RLL_P %.3f" % (10.0 * lam),
+             "ATC_ANG_PIT_P %.3f" % (10.0 * lam),
+             "ATC_RAT_RLL_P %.4f" % (0.16 * lam),
+             "ATC_RAT_RLL_I %.4f" % (0.16 * lam * lam),
+             "ATC_RAT_RLL_D %.4f" % (0.005 / lam),
+             "ATC_RAT_PIT_P %.4f" % (0.16 * lam),
+             "ATC_RAT_PIT_I %.4f" % (0.16 * lam * lam),
+             "ATC_RAT_PIT_D %.4f" % (0.005 / lam),
+             ""]
+    out = txt.rstrip("\n") + "\n" + "\n".join(lines)
+    path = "fcu_interface/params/%s.parm" % name
+    io.open(path, "w", encoding="utf-8", newline="\n").write(out)
+    return path
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--v", type=float, required=True, help="target cruise speed [m/s]")
     ap.add_argument("--shell-only", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--write", default="", help="config basename to write (without .yaml)")
+    ap.add_argument("--write-parm", action="store_true", help="also write the one-rule loop-scaled flight parm")
     ap.add_argument("--shell", action="store_true",
                     help="print shell exports (SUPER_CONFIG/CORNER_SPEED/BRIDGE_ARGS/TARGET_V) and write the config")
     ap.add_argument("--tilt-margin", type=float, default=0.85)
@@ -85,6 +119,9 @@ def main():
         need_bank = math.degrees(math.atan(e["max_acc"] / (a.tilt_margin * G)))
         print("  to fly this speed by similarity alone you would need bank >= %.1f deg (acc %.1f m/s^2)" % (need_bank, e["max_acc"]))
         print("  or a map with larger corner radii (R >= v^2/a_cap), see PLAN-135-FRAMEWORK section 12")
+    parm = None
+    if a.write_parm or a.shell:
+        parm = write_parm(a.v, "derived_tv%03d" % int(round(a.v * 100)), e["lambda"])
     if a.shell:
         name = "super_planner_hex_hs_cache_c30b_tv%03d" % int(round(a.v * 100))
         a.write = name
@@ -93,6 +130,8 @@ def main():
         print("export CORNER_SPEED=%.4f" % e["corner"])
         print('export BRIDGE_ARGS="--ff-acc-max %.4f --ff-vel-max %.4f --ff-acc-slew %.4f"'
               % (e["max_acc"], e["max_vel"], e["max_jerk"]))
+        if parm:
+            print("export EXTRA_PARMS=$PWD/%s" % parm)
     if a.write:
         assert "c30b" in BASELINE
         src = io.open(BASELINE, encoding="utf-8").read()
