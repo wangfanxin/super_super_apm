@@ -128,3 +128,7 @@ sheet-mseed23.png  seed=20240523: H6 PASS（W1/W4 未过）；truth-plan 0.112/0
 sheet-v14a.png  v14-01-01 (max_vel 1.4): H6 PASS, ALL acceptance rows pass; truth-plan 0.085/0.168, corner 0.102/0.275, loc 0.048/0.081, trk 0.058/0.119
 sheet-v14b.png  v14-02-01 (max_vel 1.4): H6 PASS, ALL rows pass; truth-plan 0.080/0.244, corner 0.101/0.342, loc 0.047/0.081, trk 0.055/0.204
 边界: 1.35-1.40 可复现; 1.45 trk 0.21; 1.50 trk 0.26 -> 闭环带宽限制
+
+# 2026-12-01 21:00 2 m/s 全套图（s25，planner max_vel=2.0 但薄层参考被 REF_MAX_MPS=1.35 钳住；图用于误差/LIO 分析）
+sheet-v20.png  s25-02-02: W4/W6 未过（H6 PASS）；truth-plan p90 0.551、corner 0.853、loc 0.162、trk 0.456；
+               薄层指令速度 p90 1.35（REF_MAX_MPS 未放开）；LIO aligned p90 0.063、p95 0.067

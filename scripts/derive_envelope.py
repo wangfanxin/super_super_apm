@@ -128,6 +128,11 @@ def main():
         print("export TARGET_V=%.4f" % a.v)
         print("export SUPER_CONFIG=%s.yaml" % name)
         print("export CORNER_SPEED=%.4f" % e["corner"])
+        # THE THIN-LAYER REFERENCE CAP: fly_hex.sh defaults REF_MAX_MPS to 1.35, which silently
+        # capped EVERY earlier speed experiment at the 1.35 m/s reference while the planner was
+        # scaled above it -- that mismatch (fast plan, slow reference) is what the speed tests were
+        # actually measuring.  With the one-rule derivation the cap is simply the target speed.
+        print("export REF_MAX_MPS=%.4f" % a.v)
         print('export BRIDGE_ARGS="--ff-acc-max %.4f --ff-vel-max %.4f --ff-acc-slew %.4f"'
               % (e["max_acc"], e["max_vel"], e["max_jerk"]))
         if parm:
