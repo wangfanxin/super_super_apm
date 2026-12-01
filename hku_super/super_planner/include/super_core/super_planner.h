@@ -78,6 +78,11 @@ namespace super_planner {
 
         Vec3f local_start_p_;
 
+        // WHTF-SPEEDCAP (2026-12-01, owner 'one method for many speeds'): a RUNTIME cap on the plan
+        // envelope.  The bridge publishes the cap from the measured tracking error, so the PLANNER slows
+        // (and replans) instead of the wire throttling a plan the aircraft already cannot follow.
+        double speed_cap_mps_{1e9};
+
         bool robot_on_backup_traj_{false};
         // use negative value to indicate the traj is not available
         double on_backup_start_WT{-1}, on_backup_end_WT{-1};
@@ -110,6 +115,13 @@ namespace super_planner {
 
     public:
         EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+
+        void setSpeedCap(double cap) {
+            if (cap > 0.05) speed_cap_mps_ = cap;
+        }
+
+        double maxVelEff() const { return speed_cap_mps_ < cfg_.exp_traj_cfg.max_vel
+                                                  ? speed_cap_mps_ : cfg_.exp_traj_cfg.max_vel; }
 
         explicit SuperPlanner(const std::string &cfg_path,
                               const ros_interface::RosInterface::Ptr &ros_ptr,

@@ -442,6 +442,20 @@ class BridgeProcess:
         # an injected transport is live from construction: the merged client's bench/setup calls
         # start_ros() before run(), and start_ros() builds the relay against self.bridge
         self.bridge = bridge
+        # ---- PLANNER-SIDE SPEED CAP (owner 2026-12-01: "one method for many speeds") -------------------
+        # The wire-level governor was rejected: throttling the forwarded reference makes the aircraft fall
+        # behind its PLAN, and the mission criteria are plan-relative.  This publishes an ABSOLUTE plan-speed
+        # cap (m/s) to SUPER (/plan/speed_cap): the planner slows its own envelope and REPLANS, so the
+        # aircraft still flies the plan -- just a slower one.  One error budget, any speed, any map.
+        import os as _os2
+        self._cap_on = (_os2.environ.get("BRIDGE_CAP", "0") == "1")
+        self._cap_vmax = float(_os2.environ.get("BRIDGE_CAP_VMAX", "1.5"))
+        self._cap_vfloor = float(_os2.environ.get("BRIDGE_CAP_VFLOOR", "1.2"))
+        self._cap_e_lo = float(_os2.environ.get("BRIDGE_CAP_E_LO", "0.10"))
+        self._cap_gain = float(_os2.environ.get("BRIDGE_CAP_GAIN", "3.0"))
+        self._cap = self._cap_vmax
+        self._cap_t0 = 0.0
+        self._cap_pub = None
         self.t_wall0 = time.monotonic()
         self.lio = {"t_us": 0, "p": np.zeros(3), "q": np.array([1.0, 0.0, 0.0, 0.0]),
                     "v": np.zeros(3), "n": 0, "rate": 0.0, "rate_slow": 0.0, "last_wall": 0.0,
@@ -782,6 +796,30 @@ class BridgeProcess:
                     self.nav_hz_measured = self._nav_n / (now - self._nav_t0)
                     self._nav_t0, self._nav_n = now, 0
         sent = self.relay.tick(now)
+        if self._cap_on and self.node is not None:
+            if self._cap_pub is None:
+                from std_msgs.msg import Float32 as _F32
+                self._cap_pub = self.node.create_publisher(_F32, "/plan/speed_cap", 10)
+                self.log("bridge/speed-cap: publishing an absolute plan-speed cap on /plan/speed_cap "
+                         "(vmax %.2f, floor %.2f, e_lo %.2f, gain %.2f)"
+                         % (self._cap_vmax, self._cap_vfloor, self._cap_e_lo, self._cap_gain))
+            if now - self._cap_t0 >= 0.1:
+                self._cap_t0 = now
+                try:
+                    _st = self.bridge.state() if self.bridge is not None else None
+                    _e = 0.0
+                    _lp = getattr(self.relay, "last_sent_w", None)
+                    if _st is not None and _lp is not None:
+                        _e = float(math.hypot(_st.pos[0] - _lp[0], _st.pos[1] - _lp[1]))
+                    _tgt = self._cap_vmax - self._cap_gain * max(0.0, _e - self._cap_e_lo)
+                    _tgt = max(self._cap_vfloor, min(self._cap_vmax, _tgt))
+                    self._cap += 0.35 * (_tgt - self._cap)
+                    from std_msgs.msg import Float32 as _F32
+                    _m = _F32()
+                    _m.data = float(self._cap)
+                    self._cap_pub.publish(_m)
+                except Exception:
+                    pass
         # THE FCU'S OWN ESTIMATE, AS A ROS TOPIC.  `LocalState.pos/vel` is what the flight controller
         # BELIEVES -- parsed from MAVLink `LOCAL_POSITION_NED` (#32, requested at `--nav-hz`-ish rate in
         # `mavlink_impl.py:93` and already used by the FSM) -- and it is a DIFFERENT stream from the SITL truth

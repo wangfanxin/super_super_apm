@@ -37,6 +37,7 @@
 #include "nav_msgs/msg/odometry.hpp"
 #include "mars_quadrotor_msgs/msg/position_command.hpp"
 #include "mars_quadrotor_msgs/msg/polynomial_trajectory.hpp"
+#include "std_msgs/msg/float32.hpp"
 
 
 namespace fsm {
@@ -311,6 +312,18 @@ namespace fsm {
             // 初始化Planner
             ros_ptr_ = std::make_shared<ros_interface::Ros2Interface>(nh_);
             planner_ptr_ = std::make_shared<SuperPlanner>(cfg_path, ros_ptr_, map_ptr_);
+            // WHTF-SPEEDCAP: the bridge publishes an absolute plan-speed cap (m/s) derived from the measured
+            // tracking error; the planner applies it to its own envelope and therefore REPLANS slower instead of
+            // letting the wire throttle a plan the aircraft cannot follow.
+            speed_cap_sub_ = nh_->create_subscription<std_msgs::msg::Float32>(
+                    "/plan/speed_cap", qos, [this](const std_msgs::msg::Float32::SharedPtr msg) {
+                        planner_ptr_->setSpeedCap(msg->data);
+                        static double last = -1.0;
+                        if (std::abs(msg->data - last) > 0.05) {
+                            last = msg->data;
+                            cout << YELLOW << " -- [Fsm] PLAN SPEED CAP -> " << msg->data << " m/s" << RESET << endl;
+                        }
+                    });
             cmd_pub_ = nh_->create_publisher<mars_quadrotor_msgs::msg::PositionCommand>(cfg_.cmd_topic, qos);
             mpc_cmd_pub_ = nh_->create_publisher<mars_quadrotor_msgs::msg::PolynomialTrajectory>(cfg_.mpc_cmd_topic,
                                                                                                  qos);

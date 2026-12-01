@@ -68,7 +68,7 @@ namespace super_planner {
                   << " pva_tail_len=" << cfg_.pva_tail_len
                   << " pva_tail_adaptive=" << (cfg_.pva_tail_adaptive ? 1 : 0)
                   << " receding_dis=" << cfg_.receding_dis
-                  << " max_vel=" << cfg_.exp_traj_cfg.max_vel << std::endl;
+                  << " max_vel=" << maxVelEff() << std::endl;
 
         robot_state_.rcv = false;
         planner_process_start_WT_ = ros_ptr_->getSimTime();
@@ -514,7 +514,7 @@ namespace super_planner {
                 /// -- no brake-to-zero, no reference cusp.  The caps are the planner's own envelope.
                 Vec3f v0 = robot_state_.v;
                 const double vn0 = v0.norm();
-                const double v_cap = cfg_.exp_traj_cfg.max_vel;
+                const double v_cap = maxVelEff();
                 if (vn0 > v_cap && vn0 > 1e-6) { v0 *= v_cap / vn0; }
                 if (vn0 > 1e-3) { pos_init_state.col(1) = v0; }
                 Vec3f a0 = robot_state_.a;
@@ -527,7 +527,7 @@ namespace super_planner {
             } else if (cfg_.hot_start_en) {
                 Vec3f v0 = robot_state_.v;
                 const double vn0 = v0.norm();
-                const double v_cap = cfg_.exp_traj_cfg.max_vel * cfg_.hot_start_vel_ratio;   // WHTF-HOTRATIO
+                const double v_cap = maxVelEff() * cfg_.hot_start_vel_ratio;   // WHTF-HOTRATIO
                 if (vn0 > v_cap && vn0 > 1e-6) {
                     v0 *= v_cap / vn0;
                 }
@@ -743,7 +743,7 @@ namespace super_planner {
             /// prefix.  The measured velocity is capped like hot_start so a noisy spike cannot dominate.
             if (gi_.start_from_measured) {
                 Vec3f vm = robot_state_.v;
-                const double vmax = cfg_.exp_traj_cfg.max_vel;
+                const double vmax = maxVelEff();
                 if (vm.norm() > vmax && vm.norm() > 1e-6) { vm *= vmax / vm.norm(); }
                 Vec3f am = robot_state_.a;
                 if (am.norm() > cfg_.exp_traj_cfg.max_acc && am.norm() > 1e-6) {
@@ -835,7 +835,7 @@ namespace super_planner {
             }
             if ((guide_path.back() - target).norm() < cfg_.resolution * 5) {
                 guide_stamp.push_back(guide_stamp.back() +
-                                      (guide_path.back() - target).norm() / cfg_.exp_traj_cfg.max_vel);
+                                      (guide_path.back() - target).norm() / maxVelEff());
                 guide_path.push_back(target);
                 return true;
             }
@@ -863,7 +863,7 @@ namespace super_planner {
             double last_stamp = 0;
             for (int i = static_cast<int>(dis.size()) - 1; i >= 0; i--) {
                 double vel;
-                geometry_utils::simplePMTimeAllocator(cfg_.exp_traj_cfg.max_acc, cfg_.exp_traj_cfg.max_vel,
+                geometry_utils::simplePMTimeAllocator(cfg_.exp_traj_cfg.max_acc, maxVelEff(),
                                                       guide_path_end_vel, total_dis, dis[i], stamps[i], vel);
                 dt[i] = stamps[i] - last_stamp;
                 last_stamp = stamps[i];
@@ -875,7 +875,7 @@ namespace super_planner {
                 guide_stamp.emplace_back(time_stamp);
             }
             // the next segment starts with the velocity at the end of this one (approx: max_vel)
-            guide_path_end_vel = std::min(cfg_.exp_traj_cfg.max_vel, std::max(0.3, guide_path_end_vel));
+            guide_path_end_vel = std::min(maxVelEff(), std::max(0.3, guide_path_end_vel));
             return true;
         };
 
@@ -971,7 +971,7 @@ namespace super_planner {
                         guide_path = g2;
                         guide_stamp.clear();
                         double tt = 0.0;
-                        const double vr = std::max(cfg_.exp_traj_cfg.max_vel, 1e-3);
+                        const double vr = std::max(maxVelEff(), 1e-3);
                         for (size_t i = 0; i < guide_path.size(); ++i) {
                             if (i > 0) { tt += (guide_path[i] - guide_path[i - 1]).norm() / vr; }
                             guide_stamp.emplace_back(tt);
@@ -1005,7 +1005,7 @@ namespace super_planner {
             if (gvn > 0.10) {
                 const Vec3f tail_start = guide_path.back();
                 const double stamp0 = guide_stamp.empty() ? 0.0 : guide_stamp.back();
-                const double v_ref = std::max(cfg_.exp_traj_cfg.max_vel, 1e-3);
+                const double v_ref = std::max(maxVelEff(), 1e-3);
                 Vec3f u = gv / gvn;
                 Vec3f u_in(1.0, 0.0, 0.0);
                 if (guide_path.size() >= 2) {
@@ -1173,7 +1173,7 @@ namespace super_planner {
                                "(endpoint {:.2f} m away)", (pos_fina_state.col(0) - gi_.goal_p).norm());
             }
         } else if (cfg_.goal_vel_en && (gi_.goal_p - robot_state_.p).norm() > cfg_.planning_horizon / 2) {
-            pos_fina_state.col(1) = (gi_.goal_p - robot_state_.p).normalized() * cfg_.exp_traj_cfg.max_vel / 2;
+            pos_fina_state.col(1) = (gi_.goal_p - robot_state_.p).normalized() * maxVelEff() / 2;
         }
         if ((pos_fina_state.col(0) - gi_.goal_p).norm() < cfg_.resolution * 2) {
             if (!cfg_.goal_pva_en) { pos_fina_state.col(1).setZero(); }
@@ -1185,7 +1185,7 @@ namespace super_planner {
         /// the guide crosses not-yet-observed cells, optimise THIS plan at a lower speed cap so the LiDAR gets
         /// time to see the obstacle and the next re-plan can route around it.  Only the plans that need it are
         /// slowed (the cap is per-plan, reset to the configured max_vel otherwise).
-        double plan_max_vel = cfg_.exp_traj_cfg.max_vel;
+        double plan_max_vel = maxVelEff();
         if (cfg_.perception_slow_vel > 0.0 && !guide_path.empty()) {
             int n_unk = 0, n_tot = 0;
             double _len = 0.0;
@@ -1203,10 +1203,10 @@ namespace super_planner {
             }
             if (n_tot > 0 && static_cast<double>(n_unk) / static_cast<double>(n_tot)
                     > cfg_.perception_unknown_ratio) {
-                plan_max_vel = std::min(cfg_.exp_traj_cfg.max_vel, cfg_.perception_slow_vel);
+                plan_max_vel = std::min(maxVelEff(), cfg_.perception_slow_vel);
                 std::cout << " -- [SUPER] PERCEPTION-SLOW: " << n_unk << "/" << n_tot
                           << " guide samples are unobserved -> max_vel " << plan_max_vel
-                          << " (normal " << cfg_.exp_traj_cfg.max_vel << ")" << std::endl;
+                          << " (normal " << maxVelEff() << ")" << std::endl;
                 const double _vnorm = pos_fina_state.col(1).norm();
                 if (_vnorm > plan_max_vel && _vnorm > 1e-6) {
                     pos_fina_state.col(1) *= plan_max_vel / _vnorm;
