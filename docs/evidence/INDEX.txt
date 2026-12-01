@@ -150,3 +150,9 @@ sheet-pva16b.png  pva16-02: 15行全过；W4 +0.032 CLEAR；truth-plan p90 0.240
 sheet-pva25a.png  pva25-01: 15行全过；W4 +0.027 CLEAR；truth-plan p90 0.266、corner 0.374、loc 0.120、trk 0.180；Q2 -0.073（未达-0.02门）
 sheet-pva25b.png  pva25-02: 15行全过；W4 +0.085 CLEAR；truth-plan p90 0.298、corner 0.460、loc 0.098、trk 0.215；Q2 -0.015 PASS（-0.02门）
 配方: PVA=1 + tv200m(2.0/5/5, perception_slow_vel 0.5, guide off) + corner 0.45 + REF_MAX_MPS 2.0 + pva_2ms_j60 + CLR_GOV 0.45/0.8
+
+# 2026-12-02 02:00 环节1/2/4 全套图
+sheet-fix1a/b.png  pva28 (POS_P 1.5 修复过冲): 严重过冲 2/0、v_fcu 峰值 1.13/1.90；truth-plan 0.287/0.215、trk 0.226/0.149；代价 W1b 失败
+sheet-v15a/b.png  v15f2 (1.5 m/s PVA): truth 0.199/0.159、corner 0.111/0.106、loc 0.086/0.077、trk 0.172/0.111；W1/W1b 到达失败（待修 pacer）
+sheet-corra/b.png  corr2 (5x50 走廊, 2 WP): W4 CLEAR +1.343/+0.370、过冲 3/5 次峰值 1.5/2.2；但 tour 提前完成（长单腿 bug），真值仅到 y≈2–3 m
+地图: sim/worlds/corridor5x50.yaml rev3（pad 在 SITL 原点, 112 随机柱, 墙 y=-1..51）

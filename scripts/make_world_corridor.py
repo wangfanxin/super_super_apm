@@ -27,10 +27,11 @@ PREVIEW = os.path.join(ROOT, "docs", "evidence", "final", "world-corridor5x50-pr
 
 # ---- geometry of the test corridor ---------------------------------------------------------------
 HALF_W = 2.5          # corridor half width  (x in [-2.5, 2.5]  -> walls at +-2.5)
-HALF_L = 25.0         # corridor half length (y in [-25, 25]   -> walls at +-25)
-PAD = (0.0, -24.0)    # takeoff pad near the south end
-WP_S = (0.0, -22.0)   # start waypoint (south)
-WP_N = (0.0, 22.0)    # end waypoint (north)
+HALF_L = 25.0         # corridor HALF length used for pillar rows around the y range below
+PAD = (0.0, 0.0)      # SITL always spawns at the world origin (measured: truth starts at 0,0 even when
+                      # world.spawn says otherwise), so the pad IS the origin and the corridor starts here.
+WP_S = (0.0, 2.0)     # start waypoint (2 m from the pad)
+WP_N = (0.0, 48.0)    # end waypoint (this is the 50 m run)
 PITCH = 1.0           # SPEC S2 cell size (same as the hex world)
 PAD_CLEAR = 0.35      # same as the hex world
 KEEPOUT_NEIGH = 1     # empty 3x3 block around a waypoint cell (owner's round-87 revision)
@@ -44,7 +45,7 @@ SEED = 20261202
 def cells_xy():
     """cell (i,j) centres; the corridor is 5 cells wide and 49 cells long at 1 m pitch."""
     xs = [-HALF_W + 0.5 + k * PITCH for k in range(int((2 * HALF_W) / PITCH))]     # -2..+2
-    ys = [-HALF_L + 0.5 + k * PITCH for k in range(int((2 * HALF_L) / PITCH) - 1)]  # -24..+24
+    ys = [3.0 + k * PITCH for k in range(44)]                                        # y = 3..46
     return [(x, y) for x in xs for y in ys]
 
 
@@ -63,7 +64,7 @@ def main():
     w["spawn"] = {"x": PAD[0], "y": PAD[1], "z": 0.205, "yaw_deg": 0.0}
     w["pad"] = {"x": PAD[0], "y": PAD[1], "radius": 0.35, "height": 0.205}
     w["arena"] = {"floor_z": 0.0, "ceiling_z": 4.5,
-                  "walls": {"x": [-HALF_W, HALF_W], "y": [-HALF_L, HALF_L]}}
+                  "walls": {"x": [-HALF_W, HALF_W], "y": [-1.0, 51.0]}}
     w["mission"] = {
         "takeoff_alt": 2.0,
         "hold_s": 3.0,
@@ -122,7 +123,7 @@ def main():
         "keepout_neigh": KEEPOUT_NEIGH,
         "jitter_frac": JITTER_FRAC,
         "placement": "one candidate per 1 m cell, centre uniform inside the cell (same rule as the hex world)",
-        "corridor": {"half_width_m": HALF_W, "half_length_m": HALF_L,
+        "corridor": {"half_width_m": HALF_W, "length_m": 50.0, "y_range": [0.0, 50.0],
                      "pad": list(PAD), "waypoints": [list(WP_S), list(WP_N)],
                      "spec": "owner final straight-line avoidance test, 5x50 m"},
     }
@@ -142,7 +143,7 @@ def main():
     import matplotlib.pyplot as plt
     from matplotlib.patches import Rectangle, Polygon
     fig, ax = plt.subplots(figsize=(7, 16))
-    ax.add_patch(Rectangle((-HALF_W, -HALF_L), 2 * HALF_W, 2 * HALF_L, fill=False, lw=2.0))
+    ax.add_patch(Rectangle((-HALF_W, -1.0), 2 * HALF_W, 52.0, fill=False, lw=2.0))
     for p in placed:
         th = math.radians(p["yaw_deg"])
         c, s = math.cos(th), math.sin(th)
@@ -154,7 +155,7 @@ def main():
     ax.plot(WP_N[0], WP_N[1], "o", color="tab:red", ms=9, label="end WP")
     ax.plot(PAD[0], PAD[1], "^", color="orange", ms=9, label="takeoff pad")
     ax.set_xlim(-HALF_W - 1.5, HALF_W + 1.5)
-    ax.set_ylim(-HALF_L - 2, HALF_L + 2)
+    ax.set_ylim(-3, 53)
     ax.set_aspect("equal")
     ax.set_xlabel("x [m]")
     ax.set_ylabel("y [m]")
