@@ -102,6 +102,23 @@ class CmdRelay:
         self._prev = None
         self._prev_wall = None
         self.vstep = (_os.environ.get("BRIDGE_VSTEP", "0") == "1")
+        # ---- ADAPTIVE REFERENCE GOVERNOR (owner 2026-12-01: "one method for many speeds") ----------------
+        # The similarity-scaled experiments showed the limiting factor is the closed-loop bandwidth: raising
+        # the plan speed raises the (cmd - FCU) tracking error everywhere, and the tracking tail then breaks
+        # the mission criteria.  This governor closes that loop on the WIRE: it measures the tracking error
+        # (FCU EKF position vs the command it is being given), and when the error exceeds `E_HI` it throttles
+        # the *progress* of the forwarded reference (blend the sample toward the last sent one) until the
+        # error falls back under `E_LO`.  ONE error budget, no per-speed tuning: the same rule slows the
+        # reference on any map/any speed that the plant cannot follow.
+        self.gov = (_os.environ.get("BRIDGE_GOV", "0") == "1")
+        self.gov_e_hi = float(_os.environ.get("BRIDGE_GOV_E_HI", "0.25"))
+        self.gov_e_lo = float(_os.environ.get("BRIDGE_GOV_E_LO", "0.12"))
+        self.gov_s_min = float(_os.environ.get("BRIDGE_GOV_S_MIN", "0.25"))
+        self.gov_tau_dn = float(_os.environ.get("BRIDGE_GOV_TAU_DN", "0.6"))
+        self.gov_tau_up = float(_os.environ.get("BRIDGE_GOV_TAU_UP", "2.0"))
+        self._gov_s = 1.0
+        self.gov_err = 0.0
+        self.n_gov_slow = 0
         #: the trajectory the slew reference belongs to (see the per-axis clamp in `tick`)
         self._last_a_tid = None
         self.n_clamped_v = 0
@@ -306,6 +323,29 @@ class CmdRelay:
                 s = _CS2(_np.asarray(s.p, dtype=float), _v, _np.asarray(s.a, dtype=float), s.yaw,
                          s.yaw_dot, s.trajectory_id, s.trajectory_flag, s.frame_id)
                 self.n_clamped_v += 1
+        if self.gov and self.last_sent is not None and self.bridge is not None:
+            import numpy as _npg
+            try:
+                _st = self.bridge.state()
+                self.gov_err = float(_npg.hypot(_st.pos[0] - s.p[0], _st.pos[1] - s.p[1]))
+            except Exception:
+                pass
+            _dtg = self.period if self.last_sent_wall is None else float(now - self.last_sent_wall)
+            _dtg = min(max(_dtg, 0.0), 0.05)
+            if self.gov_err > self.gov_e_hi:
+                self._gov_s = max(self.gov_s_min, self._gov_s - _dtg * (1.0 - self.gov_s_min) / self.gov_tau_dn)
+            elif self.gov_err < self.gov_e_lo:
+                self._gov_s = min(1.0, self._gov_s + _dtg * (1.0 - self.gov_s_min) / self.gov_tau_up)
+            if self._gov_s < 0.999:
+                _pp = _npg.asarray(self.last_sent.p, dtype=float)
+                _vv = _npg.asarray(self.last_sent.v, dtype=float)
+                _aa = _npg.asarray(self.last_sent.a, dtype=float)
+                from planner.cmd_stream import CmdSample as _CS3
+                s = _CS3(_pp + self._gov_s * (_npg.asarray(s.p, float) - _pp),
+                         _vv + self._gov_s * (_npg.asarray(s.v, float) - _vv),
+                         _aa + self._gov_s * (_npg.asarray(s.a, float) - _aa),
+                         s.yaw, s.yaw_dot, s.trajectory_id, s.trajectory_flag, s.frame_id)
+                self.n_gov_slow += 1
         p_f = self.bridge.send_cmd(s, self.calib, yaw_rad=yaw, fields=self.fields)
         self.last_sent, self.last_sent_w, self.last_sent_wall = s, p_f, now
         self.last_flag = s.trajectory_flag
