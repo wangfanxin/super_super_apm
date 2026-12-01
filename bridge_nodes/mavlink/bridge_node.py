@@ -453,6 +453,8 @@ class BridgeProcess:
         self._cap_vfloor = float(_os2.environ.get("BRIDGE_CAP_VFLOOR", "1.2"))
         self._cap_e_lo = float(_os2.environ.get("BRIDGE_CAP_E_LO", "0.10"))
         self._cap_gain = float(_os2.environ.get("BRIDGE_CAP_GAIN", "3.0"))
+        self._cap_alpha = float(_os2.environ.get("BRIDGE_CAP_ALPHA", "0.35"))
+        self._cap_hz = float(_os2.environ.get("BRIDGE_CAP_HZ", "10.0"))
         self._cap = self._cap_vmax
         self._cap_t0 = 0.0
         self._cap_pub = None
@@ -803,7 +805,7 @@ class BridgeProcess:
                 self.log("bridge/speed-cap: publishing an absolute plan-speed cap on /plan/speed_cap "
                          "(vmax %.2f, floor %.2f, e_lo %.2f, gain %.2f)"
                          % (self._cap_vmax, self._cap_vfloor, self._cap_e_lo, self._cap_gain))
-            if now - self._cap_t0 >= 0.1:
+            if now - self._cap_t0 >= 1.0 / max(0.5, self._cap_hz):
                 self._cap_t0 = now
                 try:
                     _st = self.bridge.state() if self.bridge is not None else None
@@ -813,7 +815,7 @@ class BridgeProcess:
                         _e = float(math.hypot(_st.pos[0] - _lp[0], _st.pos[1] - _lp[1]))
                     _tgt = self._cap_vmax - self._cap_gain * max(0.0, _e - self._cap_e_lo)
                     _tgt = max(self._cap_vfloor, min(self._cap_vmax, _tgt))
-                    self._cap += 0.35 * (_tgt - self._cap)
+                    self._cap += self._cap_alpha * (_tgt - self._cap)
                     from std_msgs.msg import Float32 as _F32
                     _m = _F32()
                     _m.data = float(self._cap)
