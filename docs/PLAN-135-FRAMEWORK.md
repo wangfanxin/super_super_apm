@@ -194,7 +194,7 @@ corner_speed = 0.45·λ  （不是“降低角速”，是同比缩放）
   要继续升速只有三条合法路径：提高倾角限制（机体能力）、增大地图角半径（几何）、或接受“角点降速”（owner 已禁止）。
 
 ### 12.3 已生成的派生配置（同一规则，仅 v 不同）
-- `super_planner_hex_hs_cache_c30b_sim190.yaml`：v=1.9（λ=1.407，a=11.88，jerk=33.5，corner=0.633）——在 0.85 余量内；
+- `super_planner_hex_hs_cache_c30b_sim190.yaml`：v=1.9（λ=1.407，a=11.88，jerk=41.82，corner=0.633）——在 0.85 余量内；
 - `super_planner_hex_hs_cache_c30b_sim200.yaml`：v=2.0（λ=1.4815，a=13.17，jerk=48.8，corner=0.667）——仅 6% 余量。
 - 桥接 ff 边界直接取该表（`cfg_envelope.py` 已保证一致）。
 
