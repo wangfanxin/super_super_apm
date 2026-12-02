@@ -56,11 +56,18 @@ step "Phase 2 recording base: rosbag2 -> CSV derivation (synthetic, no flight)"
 # KNOWN FLAKE (2026-11-28): the rosbag2 playback probe intermittently loses its ROS graph when the host is
 # loaded (round45-50: ~1 in 5 gate runs with no code change).  One immediate retry keeps the gate honest
 # without hiding a real derivation regression: a genuine break fails both attempts.
-if ! python3 tests/check_bag_pipeline.py; then
-  echo "   (bag pipeline probe failed once -- retrying with a clean harness)"
-  bash scripts/clean_harness.sh >/dev/null 2>&1 || true
-  sleep 2
-  python3 tests/check_bag_pipeline.py || note_fail "check_bag_pipeline.py (rosbag2 -> CSV derivation, 2 attempts)"
+# BUILD-DEPENDENT PROBE (deployability 2026-12-02): the bag check needs the built ROS workspaces and a
+# live DDS graph, so it cannot pass on a fresh clone before `setup/build.sh`.  Skip it with a loud note
+# instead of failing a gate that a new user runs first; it runs normally once the workspaces exist.
+if [ ! -f "$R/.build/ws_super/install/setup.bash" ] || [ ! -f "$R/.build/lio_ws/install/setup.bash" ]; then
+  echo "   SKIPPED: rosbag2 pipeline probe needs the built workspaces -- run bash setup/build.sh first, then re-run the gate"
+else
+  if ! python3 tests/check_bag_pipeline.py; then
+    echo "   (bag pipeline probe failed once -- retrying with a clean harness)"
+    bash scripts/clean_harness.sh >/dev/null 2>&1 || true
+    sleep 2
+    python3 tests/check_bag_pipeline.py || note_fail "check_bag_pipeline.py (rosbag2 -> CSV derivation, 2 attempts)"
+  fi
 fi
 python3 tests/check_timebase.py || note_fail "check_timebase.py (D4 truth time base: t_sim_us + manifest mapping)"
 python3 tests/check_nav_gates.py || note_fail "check_nav_gates.py (Phase 3: explicit extnav refusal table)"
