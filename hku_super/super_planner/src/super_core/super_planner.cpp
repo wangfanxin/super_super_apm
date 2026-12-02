@@ -1752,7 +1752,7 @@ namespace super_planner {
         int flag = ON_INF_MAP | (cfg_.frontend_in_known_free ? UNKNOWN_AS_OCCUPIED : UNKNOWN_AS_FREE) | DONT_USE_INF_NEIGHBOR;
 
         RET_CODE ret_code = astar_ptr_->pointToPointPathSearch(temp_start_point, goal, flag, temp_plannning_horizon,
-                                                               path);
+                                                               path, cfg_.astar_time_limit);
 
         if(ret_code == INIT_ERROR){
             gi_.goal_valid = false;
@@ -1766,7 +1766,7 @@ namespace super_planner {
             fmt::print(fg(fmt::color::indian_red) | fmt::emphasis::bold,
                        " -- [Astar] Path search failed on inf map, try again on prob map.\n");
             ret_code = astar_ptr_->pointToPointPathSearch(temp_start_point, goal, flag, temp_plannning_horizon,
-                                                          path);
+                                                          path, cfg_.astar_time_limit);
             if (ret_code == SUCCESS || ret_code == REACH_HORIZON || ret_code == REACH_GOAL) {
                 fmt::print(fg(fmt::color::lime_green) | fmt::emphasis::bold,
                            " -- [Astar] Path search on prob map success.\n");
@@ -1782,11 +1782,11 @@ namespace super_planner {
                 && cfg_.frontend_in_known_free) {
             flag = ON_INF_MAP | UNKNOWN_AS_FREE | DONT_USE_INF_NEIGHBOR;
             ret_code = astar_ptr_->pointToPointPathSearch(temp_start_point, goal, flag,
-                                                          temp_plannning_horizon, path);
+                                                          temp_plannning_horizon, path, cfg_.astar_time_limit);
             if (ret_code != REACH_HORIZON && ret_code != REACH_GOAL && ret_code != SUCCESS) {
                 flag = ON_PROB_MAP | UNKNOWN_AS_FREE | USE_INF_NEIGHBOR;
                 ret_code = astar_ptr_->pointToPointPathSearch(temp_start_point, goal, flag,
-                                                              temp_plannning_horizon, path);
+                                                              temp_plannning_horizon, path, cfg_.astar_time_limit);
             }
             if (ret_code == REACH_HORIZON || ret_code == REACH_GOAL || ret_code == SUCCESS) {
                 ros_ptr_->warn(" -- [SUPER] Astar conservative search failed -> fallback UNKNOWN_AS_FREE.");

@@ -160,3 +160,8 @@ sheet-corra/b.png  corr2 (5x50 走廊, 2 WP): W4 CLEAR +1.343/+0.370、过冲 3/
 # 2026-12-02 08:2x 走廊复审图
 sheet-c4a/c5a.png  走廊 rolling 修复过程（c4a: rolling 最后一段补丁后飞到 y≈11；c5a: 稀化+inf2 后仍 y≈11）
 sheet-c6a/c6b.png  corr6 放大局部地图后：飞到 y≈34.5 m、巡航 p90 2.01/2.06 m/s、W4 CLEAR +0.134/+0.131；仍因 A* 失败未到终点
+
+# 2026-12-02 09:48 两种地图交付证据
+sheet-hd1/hd2.png  hex 2 m/s PVA 交付复验（hexdel）：W1b/W4 失败（接触 −0.054/−0.085），边缘波动证据
+sheet-c15.png      走廊 sliding-map 尝试（corr15）：真值到 y≈29.3，LIO stale abort；地图净空/图集参考
+WORLDS-DELIVERY.md 两张地图的交付状态与复核命令

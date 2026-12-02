@@ -119,6 +119,8 @@ namespace super_planner {
         double replan_time_limit;
         double sample_traj_dt;
         double robot_r;
+        // WHTF-ASTAR-BUDGET (2026-12-02): configurable A* point-to-point search budget (default 0.1 = upstream).
+        double astar_time_limit;
         int iris_iter_num;
 
         int mpc_horizon{};
@@ -169,6 +171,7 @@ namespace super_planner {
             loader.LoadParam("super_planner/guide_cache_max_age", guide_cache_max_age, 1.0);
             loader.LoadParam("super_planner/pva_tail_adaptive", pva_tail_adaptive, false);
             loader.LoadParam("super_planner/robot_r", robot_r, 0.3);
+            loader.LoadParam("super_planner/astar_time_limit", astar_time_limit, 0.1);
             loader.LoadParam("super_planner/iris_iter_num", iris_iter_num, 1);
             loader.LoadParam("super_planner/yaw_mode", yaw_mode, 1);
             loader.LoadParam("super_planner/mpc_horizon", mpc_horizon, 1);

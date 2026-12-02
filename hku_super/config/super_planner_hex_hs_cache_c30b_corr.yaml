@@ -101,6 +101,8 @@ super_planner:
   #   验证口径：新的一趟里 `grep -c "Replan over time" traj.log` 必须是 0，
   #             且 `grep -c "PlanFromRest failed" traj.log` 应远小于 10（几何性失败另计）。
   replan_time_limit: 0.35
+  # WHTF-ASTAR-BUDGET: the 5x50 m corridor needs a bigger A* budget than the 0.1 s default.
+  astar_time_limit: 0.30
   # planning_horizon 与 astar.map_voxel_num 一起决定"一条轨迹能覆盖多远"：
   # 实际取 min(horizon, A* 网格半径)。
   # ★ 16.0 而不是 12.0：12 < 15 m 的一条腿，于是 A* 只铺到 12 m、轨迹就在 12 m 处以 0 速度结束
@@ -266,8 +268,8 @@ rog_map:
                       #   第 79/80 轮曾用 0（那时格子 0.8 m，0.3 m 膨胀会把通道挤没）。
   unk_inflation_en: false
   unk_inflation_step: 0
-  map_size: [ 70, 70, 8 ]
-  fix_map_origin: [ 0, 25.0, 2.0 ]
+  map_size: [ 24, 24, 6 ]
+  fix_map_origin: [ 0, 0, 2.0 ]
   frontier_extraction_en: false
 
   # 虚拟地面/天花板：现在飞行高度 2.0 在盒子中间，地面可以恢复成真实地面。
@@ -281,7 +283,10 @@ rog_map:
   load_pcd_en: false
 
   map_sliding:
-    enable: false
+    # WHTF-CORRIDOR-SLIDING (2026-12-02): with a FIXED map origin a 50 m corridor cannot be covered; the
+    # planner used to clear its local map at y~29 ("Clear all local map") and then A* had no path.  ROG-Map
+    # supports sliding its local window with the vehicle; enable it only for the corridor diagnostic config.
+    enable: true
     threshold: 3.0
 
   esdf:

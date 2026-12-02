@@ -477,13 +477,27 @@ class TourPacer:
             return
         self.t_inside = None
         if now - self.t_armed > self.leg_timeout_s:
+            # WHTF-LEG-TIMEOUT (2026-12-02): a leg timeout used to ADVANCE the waypoint, so a mission that
+            # never reached its target (the 46 m corridor leg: A* could not plan it) silently ended as
+            # "TOUR COMPLETE" while the vehicle hovered at the start.  Keeping the old behaviour behind
+            # --leg-timeout-retries 0; by default retry the same leg once, then FAIL the tour instead of
+            # pretending it completed (the supervisor then aborts/lands -- honest, not silent).
             self.log("LEG %d TIMEOUT: THE VEHICLE NEVER ARRIVED -- it is %s from the commanded waypoint "
                      "%d after %.1f s of flight (gate %.3f m), %d pose samples on %s, the newest %.1f s "
-                     "old.  Advancing to the next waypoint so a missed arrival cannot hang the mission."
+                     "old. Retry %d/%d."
                      % (self.i_leg + 1, "not known" if p_w is None else "%.3f m" % d, self.i_leg + 1,
                         now - self.t_armed, self.arrive_m, self.odom_n, self.odom_label,
-                        now - self.odom_wall))
-            self._advance(now)
+                        now - self.odom_wall, getattr(self, "_leg_to_retries", 0) + 1,
+                        int(getattr(self, "leg_timeout_retries", 1))))
+            self._leg_to_retries = getattr(self, "_leg_to_retries", 0) + 1
+            if self._leg_to_retries <= int(getattr(self, "leg_timeout_retries", 1)):
+                self.t_armed = now
+                self.t_inside = None
+                return
+            self.log("TOUR FAILED: leg %d never reached after %d timeouts -- NOT declaring completion."
+                     % (self.i_leg + 1, self._leg_to_retries))
+            self.failed = True
+            return
 
     def _arrive(self, d, now, capped):
         """The arrival is declared: inside `arrive_m` and (settled, or the settle cap expired)."""
