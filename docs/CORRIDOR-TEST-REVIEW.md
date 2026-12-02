@@ -41,3 +41,11 @@ bash scripts/arms/run_session.sh
 - [ ] 航点位置（start (0,−22)、end (0,+22)）与起飞点 (0,−24)
 - [ ] 单程还是往返（现为单程；可加返回航点）
 - [ ] 是否允许该诊断世界进入正式测试（不改冻结 SPEC）
+
+## 5) 为什么"飞不完/只在起点飞"——代码级根因（2026-12-02 复审）
+按时间顺序找到 4 个真实原因：
+1. **SITL 起点**：SITL 实际从世界原点起飞（`world.spawn` 不被采用），rev2 的 pad=(0,-24) 导致任务几何不一致 → rev3 改成 pad=(0,0)、走廊 y∈[0,50]、航点 (0,2)→(0,48)，已修。
+2. **46 m 单腿超出 planner 局部地图**：`rog_map` 的 `map_size: [24,24,6]` + `fix_map_origin: [0,0,2.0]`（**固定原点**）→ 局部地图只覆盖原点周围 ±12 m；走廊 y>12 m 后 A* 每 100 ms 报 `Path search failed [TIME_OUT]`，没有任何参考发出，飞机悬停；pacer 的 LEG 3 在 40 s 后 `LEG 3 TIMEOUT: THE VEHICLE NEVER ARRIVED`，并且**把 timeout 当成 tour 完成**（`TOUR COMPLETE ... trajectory_flag=COMPLETED`）→ 看起来"只飞到起点附近就结束"。
+3. **rolling carrot 对最后一段失效**：`planner_source_super.py` 里 rolling 目标的条件是 `1 <= pacer.i_leg < len(corners_l)-1`；走廊世界只有 2 个角点，46 m 长腿就是最后一段，条件不成立 → 目标一直指向 46 m 外，A* 仍然超时。已打补丁（last-leg 用本段切线做目标/终点速度），修后飞机从 y≈2 m 飞到 y≈11 m（旧地图边界）。
+4. **放大局部地图后仍停**：corr6 把 `map_size` 改成 70×70×8、`fix_map_origin [0,25,2]` 后，飞机能沿走廊飞到 y≈34.5 m（巡航 p90 2.01/2.06 m/s、W4 CLEAR +0.134/+0.131 m），但 y≈35 m 起 A* 又报 `Point to point path cannot find path` / `[TIME_OUT]`（局部地图/A* 网格半径 12 m、0.1 s 搜索预算与膨胀地图的组合限制）→ 仍未到 48 m 终点。
+**结论**：不是"只在起点飞"，而是**局部地图形状/原点固定 + A* 搜索预算**对 46 m 长直走廊不成立；外加 **leg timeout 被当成完成** 的状态机 bug。修复方向：走廊专用地图配置（把 `map_size`/`fix_map_origin` 调到覆盖 50 m、必要时增大 A* `map_voxel_num` 与搜索预算）或把 46 m 航段离散成若干中间航点；同时修 leg timeout 的完成语义。

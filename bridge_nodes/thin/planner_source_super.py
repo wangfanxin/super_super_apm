@@ -1038,11 +1038,18 @@ def main() -> int:
         vref = float(getattr(args, "target_vref", 0.0) or 0.0)
         if vref <= 0.0:
             vref = float(getattr(args, "corner_speed", 1.2) or 1.2)
+        # WHTF-ROLLING-LASTLEG (2026-12-02): the corridor world has only TWO corners, so the long leg IS the
+        # last leg (pacer.i_leg == len(corners_l) - 1).  The rolling target used to be disabled on the last
+        # leg (`i_leg < len-1`), which is exactly why the 46 m corridor leg had NO ahead target: SUPER was
+        # still aiming 46 m away, its A* timed out every 100 ms and the plan box sat until the 40 s leg
+        # timeout (then declared the tour complete).  On the last leg use the leg tangent as the outgoing
+        # direction and never switch the target to the corner (arrival is still the pacer's job).
         if tmode == "rolling" and look > 0.0 and state["p_l"] is not None \
-                and 1 <= pacer.i_leg < len(corners_l) - 1:
+                and 1 <= pacer.i_leg < len(corners_l):
+            last_leg = (pacer.i_leg == len(corners_l) - 1)
             prev = corners_l[pacer.i_leg - 1]
             cur = corners_l[pacer.i_leg]
-            nxt = corners_l[pacer.i_leg + 1]
+            nxt = cur + (cur - prev) if last_leg else corners_l[pacer.i_leg + 1]
             u = (cur - prev)[:2]
             Lseg = float(np.linalg.norm(u))
             if Lseg > 1e-6:
@@ -1055,7 +1062,7 @@ def main() -> int:
                 uo = (nxt - cur)[:2]
                 no = float(np.linalg.norm(uo))
                 uo = uo / no if no > 1e-6 else u
-                if (Lseg - s) <= look:
+                if (Lseg - s) <= look and not last_leg:
                     tgt_l = cur[:2]
                     mode = str(getattr(args, "corner_mode", "bisector"))
                     if mode == "incoming":

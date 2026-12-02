@@ -156,3 +156,7 @@ sheet-fix1a/b.png  pva28 (POS_P 1.5 修复过冲): 严重过冲 2/0、v_fcu 峰�
 sheet-v15a/b.png  v15f2 (1.5 m/s PVA): truth 0.199/0.159、corner 0.111/0.106、loc 0.086/0.077、trk 0.172/0.111；W1/W1b 到达失败（待修 pacer）
 sheet-corra/b.png  corr2 (5x50 走廊, 2 WP): W4 CLEAR +1.343/+0.370、过冲 3/5 次峰值 1.5/2.2；但 tour 提前完成（长单腿 bug），真值仅到 y≈2–3 m
 地图: sim/worlds/corridor5x50.yaml rev3（pad 在 SITL 原点, 112 随机柱, 墙 y=-1..51）
+
+# 2026-12-02 08:2x 走廊复审图
+sheet-c4a/c5a.png  走廊 rolling 修复过程（c4a: rolling 最后一段补丁后飞到 y≈11；c5a: 稀化+inf2 后仍 y≈11）
+sheet-c6a/c6b.png  corr6 放大局部地图后：飞到 y≈34.5 m、巡航 p90 2.01/2.06 m/s、W4 CLEAR +0.134/+0.131；仍因 A* 失败未到终点
