@@ -1,7 +1,7 @@
 # PIPELINE — 从 SITL 到验收的完整链路
 
 本文是**当前**链路的唯一描述（旧的 CHAIN*/DATA_PIPELINE/EXTERNAL-NAV/MISSION/SPEC/PHASE* 文档已合并进来，
-过期轮次的记录合并到 `docs/FLIGHT-ANALYSIS.md` 附录）。所有路径相对仓库根。
+过期轮次的记录合并到 `docs/internal/FLIGHT-ANALYSIS.md` 附录）。所有路径相对仓库根。
 
 ## 1. 组件与进程
 

@@ -270,7 +270,7 @@ for i in $(seq 1 "$ATTEMPTS"); do
     [ -n "${PLANNER:-}" ] && [ -f "$PLANNER" ] || {
       echo "  ABORT: PLANNER='${PLANNER:-<unset>}' is not a file -- refusing to start." >&2
       echo "         (the harness would fall back to PLANNER=ego, run ego_contract_shim.py, and the sortie" >&2
-      echo "          would die as 'THE PLAN BOX IS NOT TALKING'; see docs/FLIGHT-ANALYSIS.md §89)" >&2
+      echo "          would die as 'THE PLAN BOX IS NOT TALKING'; see docs/internal/FLIGHT-ANALYSIS.md §89)" >&2
       exit 2
     }
     echo "  launch         : PLANNER=$PLANNER LIDAR_POINTS=${LIDAR_POINTS:-10000} LIDAR_SCHEDULER=${LIDAR_SCHEDULER:-legacy} tag=$TAG"
@@ -304,7 +304,7 @@ for i in $(seq 1 "$ATTEMPTS"); do
   #   (kwC-01-02, aborted at 37 s) reads 0.358 on this same measure -- so the gate still bites.
   RTFF=$(python3 "$ROOT/scripts/flight_rtf.py" "$D" 2>/dev/null)
   RTFF=${RTFF:-n/a}
-  # ★ the LiDAR SIMULATOR's own budget (round 89, docs/FLIGHT-ANALYSIS.md §87) ★
+  # ★ the LiDAR SIMULATOR's own budget (round 89, docs/internal/FLIGHT-ANALYSIS.md §87) ★
   #   A raycast that takes 200-570 ms (host contention) makes `src/sim/lidar_imu.py` SKIP that scan; the
   #   cloud gaps then make Super-LIO diverge (yaw steps up to 154 deg) and the FCU follows it out of the
   #   fence.  Every one of the 14 fence escapes measured tonight had cast_max >= 184 ms and skipped >= 70,
@@ -333,7 +333,7 @@ for i in $(seq 1 "$ATTEMPTS"); do
   [ -z "$AB" ] || { echo "  NO: the supervisor aborted"; OK=0; }
   awk "BEGIN{exit !($RTFF>=0.98 && $RTFF<=1.02)}" || { echo "  NO: host gate flight_rtf=$RTFF (take-off..land) is outside 0.98-1.02, numbers not gradeable"; OK=0; }
   python3 "$ROOT/scripts/lidar_stall.py" "$D" >/dev/null 2>&1 \
-    || { echo "  NO: the LiDAR SIMULATOR starved the sortie [$LIDAR] -- check was >100 ms/scan or >20 scans skipped, numbers not gradeable (see docs/FLIGHT-ANALYSIS.md §87)"; OK=0; }
+    || { echo "  NO: the LiDAR SIMULATOR starved the sortie [$LIDAR] -- check was >100 ms/scan or >20 scans skipped, numbers not gradeable (see docs/internal/FLIGHT-ANALYSIS.md §87)"; OK=0; }
   if [ "$OK" = "1" ]; then
     echo "  ==> GRADEABLE: LIO alive, SUPER reference present, no abort, host kept real time. tag=$TAG"
     exit 0

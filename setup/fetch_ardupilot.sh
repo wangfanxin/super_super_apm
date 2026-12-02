@@ -8,7 +8,7 @@
 #
 #  It also patches nothing by itself: the truth-tap the harness reads is a small build-time patch that
 #  this project's flights used; if you start from a clean upstream ArduPilot you will need that patch to
-#  get tap.csv.  See docs/harness-history/README.md for what it is, or use
+#  get tap.csv.  See docs/TRUTH-TAP.md for what it is, or use
 #  your own SITL build and pass TAP=0 to run-mission via the flight scripts.
 #
 #    bash setup/fetch_ardupilot.sh            # clone + checkout pinned commit (no build)

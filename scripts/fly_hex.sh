@@ -218,7 +218,7 @@ export SIM_STATE_HZ=${SIM_STATE_HZ:-1000}
 #   改 max_acc 时这里跟着改（spec_check 会核对配置，桥会按配置钳）。
 # 薄层的加速度前馈上限 = 规划器自己的 max_acc（同一条 envelope，不再手写 9.0）
 # ★ 参考低通（第 20 轮）★  τ 秒；0 = 关（交付行为，逐字节不变）。
-#   依据 docs/FLIGHT-ANALYSIS.md §99.3–§102：W6 零时移 p90 0.34 m = 0.08 m 时基 + 沿航迹钟摆 + 横向 0.19 m；
+#   依据 docs/internal/FLIGHT-ANALYSIS.md §99.3–§102：W6 零时移 p90 0.34 m = 0.08 m 时基 + 沿航迹钟摆 + 横向 0.19 m；
 #   九趟飞控参数手臂（POS_P 1.5 / WP_ACC 6 / ARRIVE_M 1.0 等）都压不下去，而离线把命令流低通到
 #   τ=0.05–0.10 s 能把真值-命令 p90 降到 ~0.26 m。这个开关就是把那个低通放到发布路径上。
 #   用法：REF_LP_TAU=0.08 bash _scratch/fly_arm.sh super_planner_hex.yaml <tag> 3 2

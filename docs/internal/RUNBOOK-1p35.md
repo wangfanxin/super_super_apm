@@ -27,7 +27,7 @@ LIO_LOGS=/home/fanxin/whitf_runs   # WSL 原生盘（9p 写盘会引入 stall）
 
 ## 已知边界
 - truth-plan p90 目标 0.12：当前 0.135/0.153（差 1.5–3.3 cm）；角点目标 0.15：当前 0.174/0.234；
-- 已穷尽否决的跟踪杠杆见 `docs/PLAN-135-FRAMEWORK.md` §8.3；剩余未试：ATC 阻尼（需静默窗口）。
+- 已穷尽否决的跟踪杠杆见 `docs/internal/PLAN-135-FRAMEWORK.md` §8.3；剩余未试：ATC 阻尼（需静默窗口）。
 
 ## 升速（F6 规则表 §9）
 - **2 m/s**：只改 `SUPER_CONFIG=super_planner_hex_hs_cache_c30b_v20.yaml` 与桥接 `--ff-vel-max 2.0`，其余不变，2 趟验证；

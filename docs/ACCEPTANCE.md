@@ -100,7 +100,7 @@ W4 加入"路线在任务高度带的采样"等）。默认关闭，**所有正�
 - 旧二进制对照：`phase177b/177c` —— 15 行 14/15（W4 CONTACT −0.000 / CLEAR +0.006）、W6 0.231/0.241、
   Q1 1/2；S2 老旧口径不可直接比。
 - 证据：`docs/evidence/final/sheet-BEST-180b.png` + `phase180b-01-01_*`（详见 `docs/evidence/INDEX.txt`）。
-- 完美定义见 `docs/FLIGHT-ANALYSIS.md` §124/§127：有效性 + 15 行 + W4>0 + Q2≥−0.02 + Q1=0 + Q4 全过 +
+- 完美定义见 `docs/internal/FLIGHT-ANALYSIS.md` §124/§127：有效性 + 15 行 + W4>0 + Q2≥−0.02 + Q1=0 + Q4 全过 +
   R2R（chase=0 / mid-leg=0 / full-leg≤2/趟），连续 2 趟同配置。
 
 ## 泛化评估（owner 2026-11-26）

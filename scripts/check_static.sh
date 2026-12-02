@@ -8,7 +8,7 @@ fi
 # -----------------------------------------------------------------------------
 # Static gate before any takeoff (round 87): SPEC self-check + frozen-map check.
 # Kept as a script because passing "|" inside a grep pattern through the Windows
-# shell to bash keeps getting mangled -- see docs/FLIGHT-ANALYSIS.md §41 note 3.
+# shell to bash keeps getting mangled -- see docs/internal/FLIGHT-ANALYSIS.md §41 note 3.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 

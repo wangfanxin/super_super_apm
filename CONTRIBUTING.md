@@ -11,12 +11,12 @@ bash tests/run_all.sh          # 无飞行自检：语法、静态闸门、单�
 ## 2. 记录的纪律
 
 * 一次只改**一个变量**；配置改动走**变体文件**（`hku_super/config/super_planner_hex_*.yaml`），
-  交付配置（`hku_super/config/super_planner_hex.yaml`）只在测量支持时改，并在 `docs/FLIGHT-ANALYSIS.md` 的实验历史里留一行（旧文档已合并）。
+  交付配置（`hku_super/config/super_planner_hex.yaml`）只在测量支持时改，并在 `docs/internal/FLIGHT-ANALYSIS.md` 的实验历史里留一行（旧文档已合并）。
 * 飞控参数改动走 `EXTRA_PARMS=<文件>`，不改交付参数文件。
 * 每个手臂**至少 3 趟**（本仓库的跑动方差：同一配置 W6 p90 0.32–0.42），用
   `scripts/accept.py` + `scripts/flight_forensics.py` + `scripts/low_speed_census.py` 量。
 * **不放松阈值**让结果通过；如果需要改判据，先写进 `docs/ACCEPTANCE.md`（谁提的、为什么、旧值是什么）。
-* 结果写进 `docs/FLIGHT-ANALYSIS.md`（新开一节，写清楚"假设 → 变体 → 数字 → 结论"），失败的实验同样要写。
+* 结果写进 `docs/internal/FLIGHT-ANALYSIS.md`（新开一节，写清楚"假设 → 变体 → 数字 → 结论"），失败的实验同样要写。
 
 ## 3. 代码约定
 
