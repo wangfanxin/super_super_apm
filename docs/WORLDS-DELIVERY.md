@@ -29,8 +29,16 @@ python3 scripts/check_map_delivery.py --world sim/worlds/corridor5x50.yaml      
 - 已飞证据（2 m/s PVA，H6 有效）：corr6/corr15：飞到 y≈29–34.5 m、巡航 p90 1.42–2.06 m/s、
   **W4 CLEAR +0.13…+1.36 m**（远好于 hex 的 ±0.1 m，说明"直线避障更容易"成立）、过冲事件 3–12 次峰值≤2.4 m/s。
   全套图：sheet-c6a/b.png、sheet-c15.png、sheet-corra/b.png。
-- **未完成**：y>~35 m 后 ROG-Map 局部地图 `Clear all local map` / LIO 估计 stale（1.5 s）导致 abort；
-  46 m 单腿版本还受局部地图固定原点/尺寸限制。已修/已定位的框架问题：
+- **2026-12-02 10:00 里程碑：走廊已能完整飞完！**（corrA 对，H6 有效）
+  - `corrA-01-01`：真值到 **y=48.6 m（终点）**、7/7 航点按序到位（W1/W1b PASS）、W2 PASS、
+    W3 PASS、W5/W6 PASS；**唯一失败行 W4 = −0.011 m**（0.04% 采样轻微擦碰）；
+  - `corrA-02-02`：真值到 **y=49.5 m**、7/7 航点按序到位、W2/W4 PASS（**W4 CLEAR +0.147 m**）、W5/W6 PASS；
+    **唯一失败行 W3**（高度偏差 p50 −0.335 m，门 0.30 m）；
+  - 巡航 p90 **2.12 / 2.14 m/s**（目标 ≥1.90）；W4 余量比 hex 大一个量级。
+  - 全套图：`sheet-ca1.png`、`sheet-ca2.png`。
+- 用到的修复：A* 预算配置、rolling 最后一段、leg-timeout 语义、`map_sliding` 局部地图、6 个共线角点、
+  稀化随机柱；两台 map 的交付检查脚本 `scripts/check_map_delivery.py` 均 PASS。
+- 已修/已定位的框架问题：
   ①SITL 原点（pad 改 (0,0)）；②rolling 目标最后一段缺失（已补丁）；③leg timeout 被当 tour complete
   （已改为 retry 后 FAIL，不再静默完成）；④A* 搜索预算 0.1 s 硬编码（已改成 `super_planner/astar_time_limit`
   配置并通过静态门禁）；⑤局部地图 `map_sliding` 对走廊的诊断配置已尝试（enable true），仍受 LIO/地图清理影响。

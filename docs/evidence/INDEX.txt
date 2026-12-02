@@ -165,3 +165,7 @@ sheet-c6a/c6b.png  corr6 放大局部地图后：飞到 y≈34.5 m、巡航 p90 
 sheet-hd1/hd2.png  hex 2 m/s PVA 交付复验（hexdel）：W1b/W4 失败（接触 −0.054/−0.085），边缘波动证据
 sheet-c15.png      走廊 sliding-map 尝试（corr15）：真值到 y≈29.3，LIO stale abort；地图净空/图集参考
 WORLDS-DELIVERY.md 两张地图的交付状态与复核命令
+
+# 2026-12-02 10:13 走廊完整飞行里程碑（corrA 对）
+sheet-ca1.png  corrA-01-01: 到 y=48.6（终点）、7/7 航点、W1/W1b/W2/W3/W5/W6 PASS、W4 -0.011（唯一失败行）；巡航 p90 2.12 m/s
+sheet-ca2.png  corrA-02-02: 到 y=49.5、7/7 航点、W4 CLEAR +0.147、其余 PASS 除 W3（高度 bias -0.335 vs 0.30 门）；巡航 p90 2.14 m/s
