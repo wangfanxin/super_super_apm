@@ -1,171 +1,27 @@
-# 证据索引（2026-11-28 清理后）
+# Evidence index (2026-12-02, repo slimmed)
 
-## 当前最佳配置（冻结，四图验证）
-SUPER_CONFIG=super_planner_hex_hs_cache.yaml
-NAV_LEAD_S=0.06  PASS_BY_M=0.6  PASS_BY_LONG_M=1.0
-REF_WASHOUT_TAU=2.0 REF_WASHOUT_VMAX=0.15 REF_NO_RETRACT=1 REF_ALONG_FLOOR=0.9
-GOAL_PVA=1 CORNER_MODE=bisector CORNER_SPEED=0.9 ARRIVE_M=0.3 PRE_GOAL_M=0.8
-REF_Z_OFFSET_M=0.118 REF_Z_HOLD=2.0 REF_Z_TOL=0.005 REF_Z_LATCH_M=1.2
-EXTRA_PARMS=guided_limits_bench5_vert_agile.parm
+本次仓库清理把**历史轮次的大量 PNG**从当前树与 git 历史中移除了（git 历史已重写为不含图片；
+原始图片保留在本地备份仓库 /home/fanxin/backup/ 与 evidence tar 里，不再随仓库分发）。
+当前仓库只保留**交付证据**与链路自检需要的少量图。
 
-## 当前最佳候选（2026-11-29 早晨，_c30b = inf3 + robot_r 0.18）
-final/phase205a-01-01_topdown.png   205a：15/15、W4 +0.038、Q4 全过、Q2 −0.062
-final/phase205b-01-01_topdown.png   205b：15/15、W4 +0.053、Q4 全过、Q2 −0.047（连续第二趟）
-phase208a-01-01 / 203b-01-01        单趟 Q2 达标（208a, −0.002）与 AUDIT/clearance 诊断趟（203b，15 行全过 W4 +0.008）
-final/phase205a-clearance.png       净空图（W4 点净空转正）
-说明：Q2 残余 3–4 cm 为跟踪+定位误差概率抖动（§152/§155/§156）；180d/188a 仍是 Q2 PASS 历史最佳。
+## 当前交付证据（六边形主图，2 m/s PVA）
+docs/evidence/hex-2ms-delivery/
+  INDEX.md                              配方 + 指标表 + 每趟 13 张图命名
+  sheet-hex2ms-pva16a/b.png             交付对 A（pva16-01/02，15 行全过、W4 CLEAR）
+  sheet-hex2ms-pva25a/b.png             交付对 B（pva25-01/02，15 行全过、W4 CLEAR）
+  sheet-hex2ms-hexR-revalidation.png    恢复交付状态后的复验（hexR-02-01，14/15 行过）
+  hex2ms-<run>_{topdown,planexec,handover,velocity,xyz-t,speed-t,vnorm-t,clearance,corner-1..6}.png
 
-## 当前最优（2026-11-28，round53）
-final/sheet-BEST-180d.png    完美候选（1/2 趟）：15 行全过、W4 +0.084 CLEAR、Q2 **−0.016 PASS**、Q4 全过、
-                             Q1=0、Q3 0.161、W6 0.226、P1 PASS(max 0.496)、S1 0.83 s、S2 1 环/3.5 s、handover 13/13
-final/phase180d-01-01_*.png  180d 全套单图；planexec-180d / handover-audit-180d / low-speed-180d
-final/phase180d-01-01_rest2rest.png  180d 的 14 次 rest2rest 逐事件图（平面/速度/放大三面板，§137）
-final/sheet-BEST-180b.png    15 行全过但 Q2 −0.039/Q4 c3 FAIL
-（round53 实验：184b/184d/184e/184g 为保守建图 A/B；184a/184c/184f 无效入 _invalid）
+## 链路自检必需图（scripts/check_evidence_links.sh 会检查）
+world-hex12.png      主图/地图预览
+lap1-paths.png       逐圈真值 vs 规划俯视图（第 1 圈）
+lap2-paths.png       逐圈真值 vs 规划俯视图（第 2 圈）
+vxyz-t.png           x/y/z/v_xy/v_z 对时间
+lio-err-t.png        定位误差对时间 + CDF
 
-## 四图复测（2026-11-29，当前最佳配置）
-final/fourmap-best.png              frozen/s22/s23/s24 指标对比（W4/Q2/Q1/S2/R2R/S1）
-final/sheet-fourmap-frozen.png      frozen=phase188a：14/14、W4 +0.084、Q2 −0.016 PASS
-final/sheet-fourmap-s22.png         s22=phase187b：13/14（W4 −0.021）、Q2 −0.121
-final/sheet-fourmap-s23.png         s23=phase188c：14/14、W4 +0.040、Q2 −0.060
-final/sheet-fourmap-s24.png         s24=phase187d：13/14（W4 −0.045）、Q2 −0.145
-final/phase188a/187b/188c/187d-01-01_* 四图各套单图（topdown/timeseries/corner/planexec/low-speed/rest2rest/velocity）
-说明：187a/187c 首批因 LIO/起飞异常无效，重飞为 188a/188c。
+## 其它
+docs/evidence/RAW-DATA.md   本地原始录制保留清单（只保留 4 趟 2 m/s 交付对）
 
-## 四图最佳证据（frozen / s22 / s23 / s24，全部 15/15 + W4 CLEAR）
-final/BEST-fourmap.txt              四图关键数字汇总
-final/sheet-BEST-158a.png           frozen 复现趟（W6 0.220 / Q3 0.163 / P1 0 尖峰 / S1 0.55 s / S2 1）
-final/sheet-BEST-151a.png           frozen（W4 CLEAR +0.077）
-final/sheet-BEST-150s22b.png        s22（W4 CLEAR +0.031；P1 有 1 个 1.49 m 尖峰）
-final/sheet-BEST-152s23b.png        s23（W4 CLEAR +0.014）
-final/sheet-BEST-153s24c.png        s24（W4 CLEAR +0.024；S1 0.10 s）
-final/phase158a-01-01_*.png         158a 全套单图（topdown/timeseries/corner/clearance）
-final/planexec-158a.png             158a P1 规划-执行偏差
-final/handover-audit-158a.png       158a 换段/handover 审计
-final/low-speed-158a.png            158a 低速普查（S1/S2）
-
-## 速度包线证据（hex12w）
-final/sheet-BEST-*（历史保留）      1.35 档历史最佳（140a/144a/120a/121a 等）
-（2.5/3.0 档试验结论见 docs/FLIGHT-ANALYSIS.md §104–§111；对应 run 若已清理，数字保留在文档表格）
-
-## 保留的 .runs（/home/fanxin/sp_runs，21 个）
-phase140a 144a 151a 158a 150s22b 152s23b 153s24c 163a 164a 164b 165a 166a 167a 168a 169a 170a 171a 172a 173b 173c 174b
-（143 个过期 run 及全部 _invalid 已删除；需要时按 docs 里的 tag 重飞）
-
-## 其他仍被文档引用的图
-bench-1kg-8ms.png  bench-pva-8ms.png  lap1-paths.png  lap2-paths.png  lio-err-t.png
-phase23c-*.png  final/sheet-A-*.png  final/sheet-BEST-94a/98s2x/102a/120a/121a/122a.png
-final/phase44b_*.png  final/planexec-phase44b/66a/81a/83a/90a/102a.png  final/pipeline-target.png
-
-## 2026-11-29 round 40：governor 修复后的当前最佳 = nav100f（NAV100）
-final/sheet-nav100f.png              nav100f 全套图（15/15、W4 CLEAR、Q2 −0.038、exec p90 0.151）
-final/nav100f-topdown.png            nav100f 平面轨迹（冻结 c30b）
-final/nav100f-planexec.png           nav100f P1 规划-执行偏差
-final/phasenav100f-clearance.png     nav100f 净空图（min body-edge −0.038 m；W4 +0.062 m）
-final/nav100f-ts-*.png               速度/位置时序
-final/nav100f-velocity.png           速度跟踪
-final/nav100f-rest2rest.png          角点 rest2rest
-final/nav100f-handover.png           handover 审计
-final/nav100f-lowspeed.png           低速普查
-（对比：gov1 = 15/15/W4 CLEAR/exec 0.142；205a/b 基线 exec 0.121/0.130、Q2 −0.062/−0.047）
-
-# 2026-12-01 参考连续化（REF_BLEND_S=0.25）最佳干净趟
-sheet-bl1c.png                   bl1c contact sheet (1 lap, pos-only + ref-blend 0.25; H6 PASS, all rows pass, W4 CLEAR, Q2 -0.052, exec p90 0.112, corner 0.128)
-bl1c-01-01_topdown.png           world-frame trajectory + pillars (clearance map)
-phasebl1c-clearance.png          clearance map: body-edge min -0.052 m at (0.82,8.68) t=69.5 s; W4 point-vs-box +0.048 m
-planexec-bl1c.png                plan vs execution
-handover-audit-bl1c.png          handover audit
-bl1c-01-01_xyz-t.png             position vs time
-bl1c-01-01_-speed-t.png          speed vs time
-bl1b-01-01 (best Q2 run): Q2 -0.025 m, all rows pass, W4 CLEAR, exec p90 0.122, corner 0.162 (figures in .runs/missionA-bl1b-01-01)
-
-# 2026-12-01 t2配置（REF_BLEND_S=0.30 DP=0.15 DV=0.08）——1.35 m/s 稳定判据达成（连续两趟 Q2 PASS）
-sheet-t7a.png                   t7a contact sheet (1 lap, pos-only + sensitive ref-blend 0.30; H6 PASS, all rows pass, W4 CLEAR, **Q2 +0.010 PASS**, exec p90 0.098, corner p90 0.124, LIO p95 0.080, yaw p95 0.44)
-t7a-01-01_topdown.png           world-frame trajectory + clearance map
-phaset7a-clearance.png          clearance map: body-edge min +0.010 m at (7.89,-0.15) t=52.4 s; W4 +0.110 m; 0.00% samples <0
-planexec-t7a.png                plan vs execution
-handover-audit-t7a.png          handover audit
-t7a-01-01_xyz-t.png / _-speed-t.png / _-vnorm-t.png   time series
-t6b-01-01 (consecutive pass): H6 PASS, all rows pass, W4 CLEAR, Q2 -0.019 PASS (gate -0.020), exec p50 0.050
-
-# 2026-12-01 保守 PSC 微调臂（PSC_NE_VEL_P 5.0 / PSC_NE_POS_P 3.3，t2 blend 配置）最佳趟 g1a
-sheet-g1a.png                   g1a contact sheet (1 lap; H6 PASS, **all rows pass**, W4 CLEAR(+0.098), Q2 **-0.002 m** (gate -0.020, 2 cm??? actually 2 mm short), exec p50/90 0.055/0.124, corner p90 0.170, LIO p95 0.091, yaw p95 0.49)
-g1a-01-01_topdown.png           world-frame trajectory + clearance map
-phaseg1a-clearance.png          clearance: body-edge min -0.002 m at (6.01,0.30) t=53.2 s; W4 +0.098 m; 0.05% samples <0
-planexec-g1a.png                plan vs execution
-handover-audit-g1a.png          handover audit
-g1a-01-01_xyz-t.png / _-speed-t.png / _-vnorm-t.png   time series
-g1a-01-01 (best Q2 so far): Q2 -0.002 m, all rows pass; g1b invalid (host stall) -> config needs repeat
-
-# 2026-12-01 框架验收基线（BRIDGE_INTERP=1 + BRIDGE_VSTEP=1 + inf3 + t2 blend，pos-only）
-sheet-s16.png        s16-01 contact sheet: H6 PASS, ALL rows pass, W4 CLEAR(+0.122 point-vs-box), Q2 body min +0.022 m, 0.00% negative samples
-                     truth-plan p50/p90 0.064/0.135, corner p90 0.174, loc p90 0.071, trk p90 0.096, F1 dv-violations 0, tour rest2rest 0
-                     s16-02 (consecutive): H6 PASS, all rows pass, truth-plan 0.075/0.153, corner 0.234, loc 0.081, trk 0.111
-s16-01-01_topdown.png / planexec-s16.png / handover-audit-s16.png / phases16-clearance.png / corner figs
-config: LIO kf4/vox0.25, planner c30b (inflation 3), REF_BLEND 0.30/0.15/0.08, BRIDGE_INTERP=1, BRIDGE_VSTEP=1, no PSC, no warmup
-
-# 2026-12-01 10:56 多运行全套图（同一框架基线配置，不同 sortie = 不同随机"seed"）
-sheet-s16.png    s16-01-01: H6 PASS, all rows pass; truth-plan p50/p90 0.064/0.135, along 0.035/0.102, cross 0.036/0.110,
-                 geo 0.036/0.109, corner 0.074/0.174, loc 0.038/0.071, trk 0.045/0.096; F1 dv-violations 0, tour rest2rest 0,
-                 cmd margin p10 0.211 / min +0.074 / 0.00% negative; Q2 body margin +0.022; LIO raw p90 0.086 / aligned p90 0.062
-sheet-s16b.png   s16-02-01: H6 PASS, all rows pass; truth-plan 0.075/0.153, corner 0.092/0.234, loc 0.044/0.081, trk 0.050/0.111;
-                 cmd margin p10 0.247 / 0.00% negative; Q2 body margin -0.042 (known Q2 defect)
-sheet-s12.png    s12-01-01: H6 PASS, all rows pass; truth-plan 0.063/0.139, corner p90 0.190, loc 0.064, trk 0.105;
-                 LIO raw p90 0.069 / aligned p90 0.054
-s16-01-01_topdown.png / s16-02-01_topdown.png / s12-01-01_topdown.png
-phases16-01-clearance.png / phases16-02-clearance.png / phases12-01-clearance.png
-（每趟另有 planexec / handover-audit / corner / velocity / rest2rest / lowspeed / xyz-t / speed-t / vnorm-t）
-多 seed 诊断世界：sim/worlds/forest_hex12_seed22.yaml（seed 20240522，±14 m 墙，522 柱）与 seed23；首飞因宿主抢占 H6 失效，待静默窗口重飞。
-
-# 2026-12-01 17:27 多 seed 全套图（同一 1.35 框架基线配置，世界种子不同：±14 m 墙、522 柱、航点空区不变）
-sheet-mseed22.png  seed=20240522: H6 PASS（W4 未过）；truth-plan 0.096/0.233、corner 0.252、loc 0.114、trk 0.160；
-                   F1 dv 违规 0、tour rest2rest 0；LIO raw p90 0.069 / aligned p90 0.056
-sheet-mseed23.png  seed=20240523: H6 PASS（W1/W4 未过）；truth-plan 0.112/0.327、corner 0.361、loc 0.124、trk 0.276；
-                   F1 dv 违规 0、tour rest2rest 1；LIO raw p90 0.063 / aligned p90 0.100
-（两趟各自含 topdown/planexec/handover/corner/velocity/rest2rest/lowspeed/timeseries/clearance 全套图）
-
-# 2026-12-01 20:17 速度边界证据（仅 max_vel 变化）
-sheet-v14a.png  v14-01-01 (max_vel 1.4): H6 PASS, ALL acceptance rows pass; truth-plan 0.085/0.168, corner 0.102/0.275, loc 0.048/0.081, trk 0.058/0.119
-sheet-v14b.png  v14-02-01 (max_vel 1.4): H6 PASS, ALL rows pass; truth-plan 0.080/0.244, corner 0.101/0.342, loc 0.047/0.081, trk 0.055/0.204
-边界: 1.35-1.40 可复现; 1.45 trk 0.21; 1.50 trk 0.26 -> 闭环带宽限制
-
-# 2026-12-01 21:00 2 m/s 全套图（s25，planner max_vel=2.0 但薄层参考被 REF_MAX_MPS=1.35 钳住；图用于误差/LIO 分析）
-sheet-v20.png  s25-02-02: W4/W6 未过（H6 PASS）；truth-plan p90 0.551、corner 0.853、loc 0.162、trk 0.456；
-               薄层指令速度 p90 1.35（REF_MAX_MPS 未放开）；LIO aligned p90 0.063、p95 0.067
-
-# 2026-12-01 21:33 最终复飞全套图（6 趟 H6 有效）
-sheet-r35a.png  r35-01: 15行全过；truth-plan p90 0.123、corner 0.137、loc 0.061、trk 0.095、F1违规0、LIO aligned p90 0.056（最佳趟）
-sheet-r35b.png  r35-02: W4；truth-plan 0.252、corner 0.285、trk 0.222（run方差）
-sheet-e15a.png  e15-01: 双上限同步 1.5 m/s；0.183/0.218/0.081/0.149；W4
-sheet-e15b.png  e15-02: 0.334/0.482/0.091/0.304；W4
-sheet-e20a.png  e20-01: 双上限同步 2.0 m/s；truth-plan 2.172、trk 2.088（崩溃证据）
-sheet-e20b.png  e20-02: 2.195/2.411/0.286/2.072（崩溃证据）
-
-# 2026-12-01 23:17 2 m/s PVA 基本交付版（pva16，连续两趟全过）
-sheet-pva16a.png  pva16-01: 15行全过；W4 +0.047 CLEAR；truth-plan p90 0.267、corner 0.361、loc 0.093、trk 0.219；F1违规0、rest2rest 0、nav p99 33.8ms；W2 p90 2.18；Q2 -0.053（保守机身半径，未达-0.02门）
-sheet-pva16b.png  pva16-02: 15行全过；W4 +0.032 CLEAR；truth-plan p90 0.240、loc 0.091、trk 0.202；W2 p90 2.16；Q2 -0.068
-配方: PVA=1（posvelacc 0x0C00）+ tv200h(2.0/5/5, perception_slow 0.8, guide_cache off) + corner 0.45 + REF_MAX_MPS 2.0 + pva_2ms_j60 parm + CLR_GOV_MARGIN 0.45/LOOK 0.8
-
-# 2026-12-02 00:16 2 m/s PVA 全套图（pva25，两趟全部验收行通过；perception_slow_vel 0.5 版本）
-sheet-pva25a.png  pva25-01: 15行全过；W4 +0.027 CLEAR；truth-plan p90 0.266、corner 0.374、loc 0.120、trk 0.180；Q2 -0.073（未达-0.02门）
-sheet-pva25b.png  pva25-02: 15行全过；W4 +0.085 CLEAR；truth-plan p90 0.298、corner 0.460、loc 0.098、trk 0.215；Q2 -0.015 PASS（-0.02门）
-配方: PVA=1 + tv200m(2.0/5/5, perception_slow_vel 0.5, guide off) + corner 0.45 + REF_MAX_MPS 2.0 + pva_2ms_j60 + CLR_GOV 0.45/0.8
-
-# 2026-12-02 02:00 环节1/2/4 全套图
-sheet-fix1a/b.png  pva28 (POS_P 1.5 修复过冲): 严重过冲 2/0、v_fcu 峰值 1.13/1.90；truth-plan 0.287/0.215、trk 0.226/0.149；代价 W1b 失败
-sheet-v15a/b.png  v15f2 (1.5 m/s PVA): truth 0.199/0.159、corner 0.111/0.106、loc 0.086/0.077、trk 0.172/0.111；W1/W1b 到达失败（待修 pacer）
-sheet-corra/b.png  corr2 (5x50 走廊, 2 WP): W4 CLEAR +1.343/+0.370、过冲 3/5 次峰值 1.5/2.2；但 tour 提前完成（长单腿 bug），真值仅到 y≈2–3 m
-地图: sim/worlds/corridor5x50.yaml rev3（pad 在 SITL 原点, 112 随机柱, 墙 y=-1..51）
-
-# 2026-12-02 08:2x 走廊复审图
-sheet-c4a/c5a.png  走廊 rolling 修复过程（c4a: rolling 最后一段补丁后飞到 y≈11；c5a: 稀化+inf2 后仍 y≈11）
-sheet-c6a/c6b.png  corr6 放大局部地图后：飞到 y≈34.5 m、巡航 p90 2.01/2.06 m/s、W4 CLEAR +0.134/+0.131；仍因 A* 失败未到终点
-
-# 2026-12-02 09:48 两种地图交付证据
-sheet-hd1/hd2.png  hex 2 m/s PVA 交付复验（hexdel）：W1b/W4 失败（接触 −0.054/−0.085），边缘波动证据
-sheet-c15.png      走廊 sliding-map 尝试（corr15）：真值到 y≈29.3，LIO stale abort；地图净空/图集参考
-WORLDS-DELIVERY.md 两张地图的交付状态与复核命令
-
-# 2026-12-02 10:13 走廊完整飞行里程碑（corrA 对）
-sheet-ca1.png  corrA-01-01: 到 y=48.6（终点）、7/7 航点、W1/W1b/W2/W3/W5/W6 PASS、W4 -0.011（唯一失败行）；巡航 p90 2.12 m/s
-sheet-ca2.png  corrA-02-02: 到 y=49.5、7/7 航点、W4 CLEAR +0.147、其余 PASS 除 W3（高度 bias -0.335 vs 0.30 门）；巡航 p90 2.14 m/s
+## 历史
+历史轮次的实验记录（文字）在 docs/internal/；历史图片已从仓库移除（见上方说明）。
+交付指标口径见 docs/ACCEPTANCE.md；交付状态见 docs/WORLDS-DELIVERY.md 与 README.md。
