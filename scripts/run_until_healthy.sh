@@ -193,7 +193,6 @@ for i in $(seq 1 "$ATTEMPTS"); do
 --ref-v-slew ${REF_V_SLEW:-0} --ref-blend-s ${REF_BLEND_S:-0} --ref-blend-dp ${REF_BLEND_DP:-0.40} --ref-blend-dv ${REF_BLEND_DV:-0.35} --ref-blend-vlow ${REF_BLEND_VLOW:-0} --ref-blend-gain ${REF_BLEND_GAIN:-0.5} --ref-z-offset-m ${REF_Z_OFFSET_M:-0} \
 --ref-shape ${REF_SHAPE:-0} --ref-shape-a-max ${REF_SHAPE_A_MAX:-6.0} --ref-shape-jerk-max ${REF_SHAPE_JERK_MAX:-130.0} \
 --ref-shape-kp ${REF_SHAPE_KP:-8.0} --ref-shape-kv ${REF_SHAPE_KV:-10.0} --ref-shape-v-max ${REF_SHAPE_VMAX:-0} --ref-shape-lag-m ${REF_SHAPE_LAG_M:-0.60} \
---target-mode ${TARGET_MODE:-corner} --target-look-m ${TARGET_LOOK_M:-3.0} --target-step-m ${TARGET_STEP_M:-0.8} --target-vref ${TARGET_VREF:-0.0} \
 --plan-debug ${PLAN_DEBUG:-0} --leg-debug ${LEG_DEBUG:-0} \
 --stale-s ${REF_STALE_S:-1.0} \
 --stale-resend-s ${STALE_RESEND_S:-0.8} --stale-resend-gap-s ${STALE_RESEND_GAP_S:-0.8} --stale-resend-max ${STALE_RESEND_MAX:-5} --stale-fail-s ${REF_STALE_FAIL_S:-3.0} \

@@ -117,14 +117,6 @@ class CmdRelay:
         # 5.8/3.6 was rejected), advance the command along its own velocity by `lead_s * v`: one TIME constant,
         # the same for every speed, so the correction grows automatically with v and needs no per-speed tuning.
         self.lead_s = float(_os.environ.get("BRIDGE_LEAD_S", "0.0"))
-        # ---- PVA CONSISTENCY (owner 2026-12-02: "why does it overshoot?") ------------------------------
-        # MEASURED on the delivered 2 m/s runs: the POSITION reference is regularly clamped/slowed (ref-clamp,
-        # clearance governor, low-speed logic, interp) while the VELOCITY/ACCELERATION fields still carry the
-        # full plan values.  At those samples |v_setpoint| stayed 1.9-2.0 m/s while d|p|/dt was only 0.9 m/s,
-        # and the FCU (GUIDED PosVelAccel) added the two together and overshot to 3.1-3.4 m/s (up to +1.6 over
-        # the command).  This flag makes the bridge DERIVE v/a from the position it actually sends (finite
-        # difference + accel/slew clamps), i.e. the PVA triple is always self-consistent.
-        self.pva_cons = (_os.environ.get("BRIDGE_PVA_CONSISTENT", "0") == "1")
         self.gov = (_os.environ.get("BRIDGE_GOV", "0") == "1")
         self.gov_e_hi = float(_os.environ.get("BRIDGE_GOV_E_HI", "0.25"))
         self.gov_e_lo = float(_os.environ.get("BRIDGE_GOV_E_LO", "0.12"))
@@ -135,7 +127,6 @@ class CmdRelay:
         self.gov_err = 0.0
         self.n_gov_slow = 0
         self.n_lead = 0
-        self.n_pva_consistent = 0
         #: the trajectory the slew reference belongs to (see the per-axis clamp in `tick`)
         self._last_a_tid = None
         self.n_clamped_v = 0
@@ -348,34 +339,6 @@ class CmdRelay:
             s = _CS4(_p, _v, _npl.asarray(s.a, dtype=float), s.yaw, s.yaw_dot,
                      s.trajectory_id, s.trajectory_flag, s.frame_id)
             self.n_lead += 1
-        if self.pva_cons and self.fields in ("posvel", "posvelacc") and self.last_sent is not None \
-                and getattr(self, "last_sent_wall", None) is not None:
-            import numpy as _npc
-            _dtc = min(max(float(now - self.last_sent_wall), 0.5 * self.period), 0.05)
-            _p_prev = _npc.asarray(self.last_sent.p, dtype=float)
-            _v_prev = _npc.asarray(self.last_sent.v, dtype=float)
-            _a_prev = _npc.asarray(self.last_sent.a, dtype=float)
-            _v_new = (_npc.asarray(s.p, dtype=float) - _p_prev) / _dtc
-            if self.ff_vel_max > 0:
-                _nv = float(_npc.linalg.norm(_v_new))
-                if _nv > self.ff_vel_max:
-                    _v_new = _v_new * (self.ff_vel_max / _nv)
-            _a_new = (_v_new - _v_prev) / _dtc
-            if self.ff_acc_max > 0:
-                _na = float(_npc.linalg.norm(_a_new))
-                if _na > self.ff_acc_max:
-                    _a_new = _a_new * (self.ff_acc_max / _na)
-            if self.ff_acc_slew > 0:
-                _da = _a_new - _a_prev
-                _lim = self.ff_acc_slew * _dtc
-                for _i in range(3):
-                    if abs(_da[_i]) > _lim:
-                        _da[_i] = _lim * (1.0 if _da[_i] > 0 else -1.0)
-                _a_new = _a_prev + _da
-            from planner.cmd_stream import CmdSample as _CS5
-            s = _CS5(_npc.asarray(s.p, dtype=float), _v_new, _a_new, s.yaw, s.yaw_dot,
-                     s.trajectory_id, s.trajectory_flag, s.frame_id)
-            self.n_pva_consistent += 1
         if self.gov and self.last_sent is not None and self.bridge is not None:
             import numpy as _npg
             try:
