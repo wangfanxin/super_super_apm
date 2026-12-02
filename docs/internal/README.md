@@ -20,3 +20,9 @@
 
 新增研究记录请继续放这里；**部署相关文档（docs 顶层 8 篇 + ACCEPTANCE/PIPELINE/PLAN-2MS-PVA/WORLDS-DELIVERY）**
 才随代码同步维护。
+
+
+> **2026-12-02 仓库瘦身**：git 历史已重写，移除了所有历史图片（882 张 PNG）与旧的大文件；当前树只保留
+> 交付证据（`docs/evidence/hex-2ms-delivery/`）与链路自检必需的 5 张图。历史图片/原始数据保存在仓库外的
+> 本地备份（`~/backup/` 下 mirror 与 evidence tar），不再随仓库分发；因此本目录中旧文档引用的历史图
+> 在仓库里已不存在，属于预期。
