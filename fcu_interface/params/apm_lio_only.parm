@@ -91,7 +91,6 @@ EK3_MAG_I_GATE 300
 EK3_MAG_MASK 0
 EK3_MAG_M_NSE 0.05
 EK3_NOAID_M_NSE 10.0
-EK3_OGN_HGT_MASK 0
 EK3_POSNE_M_NSE 0.5
 EK3_POS_I_GATE 500
 EK3_RNG_USE_HGT -1
@@ -132,6 +131,11 @@ GUID_OPTIONS 8
 # live (the old project never exercised this: docs/MEASUREMENTS.md says so in as many words).
 GPS1_TYPE 0
 SIM_GPS1_TYPE 0
+
+# Bit 2 retains the explicitly set public origin height. A ground datum reset can move the
+# EKF's private origin when GPS is absent. ExternalNav already supplies height in the mission
+# frame, so applying that origin difference again would bias Guided and LOCAL_POSITION_NED.
+EK3_OGN_HGT_MASK 4
 
 # Arming: the vision (VISO) check must stay enabled; GPS / compass / baro checks are skipped because
 # the aircraft does not carry them.  The old project used exactly this mask, with the real drone's

@@ -569,6 +569,39 @@ double geometry_utils::findInteriorDist(const Eigen::MatrixX4d& hPoly,
     return -minmaxsd;
 }
 
+double geometry_utils::findLevelInteriorDist(const Eigen::MatrixX4d& planes, double altitude,
+                                            Eigen::Vector3d& interior) {
+    // Largest disk in the intersection of the corridor with z = altitude.
+    Eigen::MatrixX3d constraints(planes.rows(), 3);
+    Eigen::VectorXd bounds(planes.rows());
+    int count = 0;
+    for (Eigen::Index i = 0; i < planes.rows(); ++i) {
+        const auto normal = planes.row(i).head<2>();
+        const double norm = normal.norm();
+        const double bound = -planes(i, 3) - altitude * planes(i, 2);
+        if (norm < 1e-10) {
+            if (bound < -1e-9) {
+                return -std::numeric_limits<double>::infinity();
+            }
+            continue;
+        }
+        constraints.row(count) << normal / norm, 1.0;
+        bounds[count++] = bound / norm;
+    }
+    constraints.conservativeResize(count, Eigen::NoChange);
+    bounds.conservativeResize(count);
+    if (count < 3) {
+        return -std::numeric_limits<double>::infinity();
+    }
+    Eigen::Vector3d result;
+    const double depth = -sdlp::linprog<3>(Eigen::Vector3d(0, 0, -1), constraints, bounds, result);
+    if (!std::isfinite(depth)) {
+        return -std::numeric_limits<double>::infinity();
+    }
+    interior << result.head<2>(), altitude;
+    return depth;
+}
+
 // Each row of hPoly is defined by h0, h1, h2, h3 as
 // h0*x + h1*y + h2*z + h3 <= 0
 bool geometry_utils::findInterior(const Eigen::MatrixX4d& hPoly,

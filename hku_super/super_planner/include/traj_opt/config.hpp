@@ -60,6 +60,7 @@ namespace traj_opt {
         double penna_scale{-1}, penna_vel{0}, penna_acc{0}, penna_jerk{0}, penna_omg{0}, penna_thr{0};
         // penna_t; penna_pos only for corridor based method.
         double penna_t{0}, penna_pos{0}, penna_attract{0};
+        double corridor_center_weight{0};
         // penna_ts only for backupTraj;
         double penna_ts{0};
         // for backup traj piece num
@@ -111,6 +112,7 @@ namespace traj_opt {
             loader.LoadParam("traj_opt" + ns + "penna_t", penna_t, -1.0);
             loader.LoadParam("traj_opt" + ns + "penna_ts", penna_ts, -1.0);
             loader.LoadParam("traj_opt" + ns + "penna_pos", penna_pos, -1.0);
+            loader.LoadParam("traj_opt" + ns + "corridor_center_weight", corridor_center_weight, 0.0);
             loader.LoadParam("traj_opt" + ns + "penna_vel", penna_vel, -1.0);
             loader.LoadParam("traj_opt" + ns + "penna_acc", penna_acc, -1.0);
             loader.LoadParam("traj_opt" + ns + "penna_jerk", penna_jerk, -1.0);

@@ -182,7 +182,7 @@ def _bench(args, bridge, node, bp) -> int:
     """Bridge-half bench: drive the REAL connection/relay/nav code with synthetic ROS inputs.
 
     PASS criteria (duration --bench-seconds):
-      * ODOMETRY #331 goes out at ~nav-hz (35..60 Hz measured over the whole run);
+      * ODOMETRY #331 goes out near --nav-hz while the synthetic LIO publishes;
       * the relay, once enabled by /plan/trigger, puts SET_POSITION_TARGET_LOCAL_NED #84 on the wire at
         >= 40 Hz;
       * the setpoint and wire CSVs have rows and their headers are the production ones;
@@ -190,17 +190,9 @@ def _bench(args, bridge, node, bp) -> int:
     """
     import time
     import rclpy
-    bp.load_calib()
-    bp.start_ros(node=node)
-    bp.open_logs()
-    if not bp.check_own_links():
-        print("fcu_client bench: the FCU link is not healthy", flush=True)
-        return 3
     t0 = time.monotonic()
     last_nav = bp.nav_sent
-    last_nav_change = t0
-    last_lio_n = bp.lio["n"]
-    lio_stop_seen = None
+    first_nav = last_nav_change = None
     try:
         while time.monotonic() - t0 < args.bench_seconds:
             bridge.poll()
@@ -210,16 +202,13 @@ def _bench(args, bridge, node, bp) -> int:
             if bp.nav_sent != last_nav:
                 last_nav = bp.nav_sent
                 last_nav_change = now
-            if bp.lio["n"] != last_lio_n:
-                last_lio_n = bp.lio["n"]
-                lio_stop_seen = None
-            elif lio_stop_seen is None and now - t0 > 3.0:
-                lio_stop_seen = now
+                if first_nav is None:
+                    first_nav = now
             time.sleep(0.0005)
     finally:
         bp.close_logs()
-    dur = time.monotonic() - t0
-    nav_hz = bp.nav_sent / dur
+    nav_hz = ((bp.nav_sent - 1) / (last_nav_change - first_nav)
+              if first_nav is not None and last_nav_change > first_nav else 0.0)
     relay_sent = bp.relay.n_sent
     relay_s = max(1e-6, time.monotonic() - (bp.relay.enabled_wall or time.monotonic()))
     sp_rows = 0
@@ -231,16 +220,18 @@ def _bench(args, bridge, node, bp) -> int:
                 sp_rows = n
             else:
                 wire_rows = n
-    age_gate_ok = lio_stop_seen is not None and (time.monotonic() - last_nav_change) >= 0.0
-    ok_nav = 35.0 <= nav_hz <= 60.0
+    age_gate_ok = (bp.nav_age_refused > 0 and last_nav_change is not None
+                   and time.monotonic() - last_nav_change > 0.5)
+    ok_nav = 0.75 * args.nav_hz <= nav_hz <= 1.1 * args.nav_hz
     ok_relay = relay_sent >= 40.0 * min(3.0, relay_s) and bp.relay.enabled
     ok_logs = sp_rows > 0 and wire_rows > 0
+    passed = ok_nav and ok_relay and ok_logs and age_gate_ok
     print("fcu_client bench: nav #331 %.1f Hz (%s), relay #84 %d sends over %.1f s (%s), "
           "setpoints.csv %d rows, wire.csv %d rows, age-gate %s -> %s"
           % (nav_hz, "ok" if ok_nav else "BAD", relay_sent, relay_s, "ok" if ok_relay else "BAD",
              sp_rows, wire_rows, "seen" if age_gate_ok else "not-seen",
-             "PASS" if (ok_nav and ok_relay and ok_logs) else "FAIL"), flush=True)
-    return 0 if (ok_nav and ok_relay and ok_logs) else 1
+             "PASS" if passed else "FAIL"), flush=True)
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

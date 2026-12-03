@@ -10,6 +10,7 @@ usage: sim/world_markers.py [--world ...] [--square-from-mission]
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sys
 
@@ -63,11 +64,9 @@ def main() -> int:
     msgs = MarkerArray()
     mid = 0
 
-    # The trunks, the tallest first so RViz's alpha blending looks sane.  SPEC S2 (round 81): a trunk is a
-    # SQUARE below z_split and a CYLINDER above it, so the two parts are two markers -- `world.boxes` holds
-    # the lower squares and `world.pillars` the upper cylinders (raycast.World splits them on load).  A
-    # cylinders-only view would hide the whole lower trunk and make the RViz picture disagree with the sim.
-    for cx, cy, h, z0, z1 in getattr(world, "boxes", np.zeros((0, 5))):
+    squares = [(x, y, h, h, 0.0, z0, z1) for x, y, h, z0, z1 in world.boxes]
+    squares.extend((x, y, h, h, yaw, z0, z1) for x, y, h, yaw, z0, z1 in world.obbs)
+    for cx, cy, hx, hy, yaw, z0, z1 in (*squares, *world.rect_prisms):
         m = Marker()
         m.header.frame_id = args.frame
         m.ns = "pillars"
@@ -78,8 +77,10 @@ def main() -> int:
         m.pose.position.x = float(cx)
         m.pose.position.y = float(cy)
         m.pose.position.z = float((z0 + z1) / 2.0)
-        m.pose.orientation.w = 1.0
-        m.scale.x = m.scale.y = float(2 * h)
+        m.pose.orientation.w = math.cos(0.5 * yaw)
+        m.pose.orientation.z = math.sin(0.5 * yaw)
+        m.scale.x = float(2 * hx)
+        m.scale.y = float(2 * hy)
         m.scale.z = float(z1 - z0)
         m.color.r, m.color.g, m.color.b, m.color.a = 0.55, 0.55, 0.6, 0.85
         msgs.markers.append(m)
@@ -142,7 +143,7 @@ def main() -> int:
         msgs.markers.append(m)
 
     print("world_markers: %d pillars, %d markers, frame %s, topic %s"
-          % (len(world.pillars), len(msgs.markers), args.frame, args.topic), flush=True)
+          % (len(world.raw_pillars), len(msgs.markers), args.frame, args.topic), flush=True)
     print("  arena %s, floor %.2f, ceiling %s, square %s"
           % (world.walls, world.floor_z, world.ceiling_z, "yes" if square else "no (add mission.square)"),
           flush=True)

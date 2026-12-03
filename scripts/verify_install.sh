@@ -34,10 +34,10 @@ echo "== 0) repository"
 [ -f "$ROOT/setup/env.sh" ] && ok "repo root: $ROOT" || bad "setup/env.sh missing (are you in the repo?)"
 
 echo "== 1) ROS 2 + python deps"
-if [ -n "${ROS_DISTRO:-}" ] && [ "$ROS_DISTRO" = "humble" ]; then
+if [[ ${ROS_DISTRO:-} = humble || ${ROS_DISTRO:-} = jazzy ]]; then
   ok "ROS 2 $ROS_DISTRO"
 else
-  bad "ROS 2 Humble not sourced (expected ROS_DISTRO=humble).  . /opt/ros/humble/setup.bash"
+  bad "Source a ROS 2 Humble or Jazzy environment."
 fi
 if python3 - <<'EOF' >/dev/null 2>&1
 import numpy, yaml, pymavlink, matplotlib
@@ -50,6 +50,26 @@ echo "== 2) sensor pattern"
 [ -f "$MID360_PATTERN" ] && ok "MID-360 pattern: $MID360_PATTERN" || bad "missing $MID360_PATTERN (see sim/README.md / .gitignore note)"
 
 echo "== 3) ArduPilot SITL"
+if python3 - "$SIM_ROOT/models/quad_1630g_250mm.json" "$ARDUPILOT_DIR/params/guided_limits_pva_2ms_pos22.parm" <<'PY'
+import json
+import math
+from pathlib import Path
+import sys
+
+model = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+params = dict(line.split() for line in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()
+              if line.strip() and not line.lstrip().startswith("#"))
+inertia = model["moment_inertia"]
+assert model["mass"] == 1.63 and model["diagonal_size"] == 0.25 and model["num_motors"] == 4
+assert len(inertia) == 3 and all(math.isfinite(value) and value > 0 for value in inertia)
+assert math.isclose(model["hoverThrOut"], float(params["MOT_THST_HOVER"]))
+assert math.isclose(model["propExpo"], float(params["MOT_THST_EXPO"]))
+PY
+then
+  ok "default SITL X-frame: 1.63 kg / 250 mm; model and firmware thrust settings agree"
+else
+  bad "check sim/models/quad_1630g_250mm.json and guided_limits_pva_2ms_pos22.parm"
+fi
 if [ -d "$ARDUPILOT_ROOT/.git" ]; then
   ok "ArduPilot tree: $ARDUPILOT_ROOT"
   want="$(grep -E 'ARDUPILOT_COMMIT|commit' -m1 "$ROOT/PINS.env" 2>/dev/null | grep -oE '[0-9a-f]{7,40}' | head -1)"
@@ -85,7 +105,7 @@ fi
 
 echo
 if [ "$fail" = "0" ]; then
-  printf '\033[32mREADY TO FLY\033[0m — next: bash scripts/clean_harness.sh && make demo  (see docs/GETTING-STARTED.md)\n'
+  printf '\033[32mREADY TO FLY\033[0m — next: make fly WORLD=corridor8x100.yaml\n'
   exit 0
 else
   printf '\033[31mNOT READY\033[0m — fix the FAIL lines above; docs/GETTING-STARTED.md and docs/TROUBLESHOOTING.md have the exact commands.\n'

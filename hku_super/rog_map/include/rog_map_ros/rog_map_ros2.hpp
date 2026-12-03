@@ -38,6 +38,8 @@
 #ifndef ROG_MAP_ROS_HPP
 #define ROG_MAP_ROS_HPP
 
+#include <message_filters/subscriber.h>
+#include <message_filters/time_synchronizer.h>
 #include <rclcpp/rclcpp.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
@@ -73,12 +75,19 @@ namespace rog_map {
             rclcpp::CallbackGroup::SharedPtr viz_reen_cbk_group;
         } vm_;
 
+        using CloudMsg = sensor_msgs::msg::PointCloud2;
+        using OdomMsg = nav_msgs::msg::Odometry;
+
         struct ROSCallback {
             rclcpp::CallbackGroup::SharedPtr odom_me_cbk_group, cloud_me_cbk_group, update_cbk_group;
             rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub;
-            rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub;
+            rclcpp::Subscription<CloudMsg>::SharedPtr cloud_sub;
+            message_filters::Subscriber<CloudMsg> synced_cloud_sub;
+            message_filters::Subscriber<OdomMsg> ray_origin_sub;
+            std::unique_ptr<message_filters::TimeSynchronizer<CloudMsg, OdomMsg>> ray_origin_sync;
             int unfinished_frame_cnt{0};
             Pose pc_pose;
+            Vec3f ray_origin;
             PointCloud pc;
             rclcpp::TimerBase::SharedPtr update_timer;
             mutex updete_lock;
@@ -120,7 +129,23 @@ namespace rog_map {
             br_map_ego_->sendTransform(transformStamped);
         }
 
-        void cloudCallback(const sensor_msgs::msg::PointCloud2::SharedPtr cloud_msg) {
+        void cloudCallback(const CloudMsg::SharedPtr cloud_msg) {
+            queueCloud(*cloud_msg, nullptr);
+        }
+
+        void synchronizedCloudCallback(const CloudMsg::ConstSharedPtr &cloud_msg,
+                                       const OdomMsg::ConstSharedPtr &origin_msg) {
+            const auto &position = origin_msg->pose.pose.position;
+            const Vec3f origin(position.x, position.y, position.z);
+            if (cloud_msg->header.frame_id != origin_msg->header.frame_id || !origin.allFinite()) {
+                RCLCPP_WARN_THROTTLE(nh_->get_logger(), *nh_->get_clock(), 1000,
+                                     "[ROGMAP] Cloud and ray origin require the same frame and a finite origin");
+                return;
+            }
+            queueCloud(*cloud_msg, &origin);
+        }
+
+        void queueCloud(const CloudMsg &cloud_msg, const Vec3f *ray_origin) {
                 { static long n_cloud = 0; ++n_cloud;
                   RCLCPP_INFO_THROTTLE(nh_->get_logger(), *nh_->get_clock(), 1000,
                       "[ROGMAP] cloud cb n=%ld", n_cloud); }  // WHTF-CB-TRACE-cloud
@@ -134,13 +159,13 @@ namespace rog_map {
                 return;
             }
             PointCloud temp_pc;
-            pcl::fromROSMsg(*cloud_msg, temp_pc);
-            rc_.updete_lock.lock();
-            rc_.pc = temp_pc;
+            pcl::fromROSMsg(cloud_msg, temp_pc);
+            std::lock_guard<std::mutex> lock(rc_.updete_lock);
+            rc_.pc.swap(temp_pc);
             rc_.pc_pose = std::make_pair(robot_state_.p, robot_state_.q);
+            rc_.ray_origin = ray_origin ? *ray_origin : rc_.pc_pose.first;
             rc_.unfinished_frame_cnt++;
             map_empty_ = false;
-            rc_.updete_lock.unlock();
         }
 
         void updateCallback() {
@@ -154,25 +179,28 @@ namespace rog_map {
                 }
                 return;
             }
-            if (rc_.unfinished_frame_cnt == 0) {
-                return;
+            PointCloud temp_pc;
+            Pose temp_pose;
+            Vec3f ray_origin;
+            int pending;
+            {
+                std::lock_guard<std::mutex> lock(rc_.updete_lock);
+                pending = rc_.unfinished_frame_cnt;
+                if (pending == 0) {
+                    return;
+                }
+                temp_pc.swap(rc_.pc);
+                temp_pose = rc_.pc_pose;
+                ray_origin = rc_.ray_origin;
+                rc_.unfinished_frame_cnt = 0;
             }
-
-            if (rc_.unfinished_frame_cnt > 1) {
+            if (pending > 1) {
                 std::cout << YELLOW <<
                     " -- [ROG WARN] Unfinished frame cnt > 1, the map may not work in real-time" << RESET
                     << std::endl;
             }
-            static PointCloud temp_pc;
-            static Pose temp_pose;
 
-            rc_.updete_lock.lock();
-            temp_pc = rc_.pc;
-            temp_pose = rc_.pc_pose;
-            rc_.unfinished_frame_cnt = 0;
-            rc_.updete_lock.unlock();
-
-            updateProbMap(temp_pc, temp_pose);
+            updateProbMap(temp_pc, temp_pose, ray_origin);
 
             writeTimeConsumingToLog(time_log_file_);
         }
@@ -376,8 +404,19 @@ namespace rog_map {
                 rc_.odom_sub = nh_->create_subscription<nav_msgs::msg::Odometry>(
                     cfg_.odom_topic, qos, std::bind(&ROGMapROS::odomCallback, this, std::placeholders::_1), so);
                 so.callback_group = rc_.cloud_me_cbk_group;
-                rc_.cloud_sub = nh_->create_subscription<sensor_msgs::msg::PointCloud2>(
-                    cfg_.cloud_topic, qos, std::bind(&ROGMapROS::cloudCallback, this, std::placeholders::_1), so);
+                if (cfg_.ray_origin_odom_topic.empty()) {
+                    rc_.cloud_sub = nh_->create_subscription<CloudMsg>(
+                        cfg_.cloud_topic, qos, std::bind(&ROGMapROS::cloudCallback, this, std::placeholders::_1), so);
+                } else {
+                    const auto scan_qos = rclcpp::QoS(5).best_effort().get_rmw_qos_profile();
+                    rc_.synced_cloud_sub.subscribe(nh_.get(), cfg_.cloud_topic, scan_qos, so);
+                    rc_.ray_origin_sub.subscribe(nh_.get(), cfg_.ray_origin_odom_topic, scan_qos, so);
+                    rc_.ray_origin_sync = std::make_unique<message_filters::TimeSynchronizer<CloudMsg, OdomMsg>>(
+                        rc_.synced_cloud_sub, rc_.ray_origin_sub, 5);
+                    rc_.ray_origin_sync->registerCallback(&ROGMapROS::synchronizedCloudCallback, this);
+                    RCLCPP_INFO(nh_->get_logger(), "[ROGMAP] Exact-time ray origin: %s + %s",
+                                cfg_.cloud_topic.c_str(), cfg_.ray_origin_odom_topic.c_str());
+                }
                 rc_.update_cbk_group = nh_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
                 rc_.update_timer = nh_->create_wall_timer(
                     std::chrono::milliseconds(1), // 0.001秒，即1毫秒

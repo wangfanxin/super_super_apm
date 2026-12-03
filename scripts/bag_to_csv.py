@@ -31,8 +31,7 @@ def open_reader(bag_dir):
     from rosbag2_py import ConverterOptions, SequentialReader, StorageOptions
 
     reader = SequentialReader()
-    storage_id = "sqlite3"
-    reader.open(StorageOptions(uri=bag_dir, storage_id=storage_id),
+    reader.open(StorageOptions(uri=bag_dir),
                 ConverterOptions(input_serialization_format="cdr", output_serialization_format="cdr"))
     return reader
 

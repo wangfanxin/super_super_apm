@@ -151,7 +151,7 @@ class TourPacer:
       settle_s          3.0 s    and its bound: after this the arrival is declared anyway
       hold_s            5.0 s    the dwell, from `RECT_HOLD_S` (the owner's requirement)
       entry_hold_s      0.0 s    the entry leg's dwell: the tour's dwells belong to the tour's corners
-      leg_timeout_s     20.0 s   a NAMED advance-anyway so a missed arrival cannot hang the mission
+      leg_timeout_s     20.0 s   抵达超时后任务失败，保留未完成航点
 
     and one more that is new here because the plan box owns the clock from ITS start-up (about 25 s
     before take-off): the leg clocks do not arm until the vehicle has LEFT THE PAD (`_arm`).
@@ -161,7 +161,8 @@ class TourPacer:
                  log=None, seg_len_w=None, odom_label="", leg_speed=0.30, entry_hold_s=0.0,
                  arm_above_m=0.50, arm_move_m=0.50, arm_near_m=0.30, warn_period_s=15.0,
                  vertical_arrive_slack_m=0.20, holds=None, pass_by_m=0.0, pass_by_long_m=0.0,
-                 final_arrive_m=0.0):
+                 final_arrive_m=0.0, scale_leg_timeout=False, final_settle_speed_mps=None,
+                 arrival_3d=False, final_pass_by=False, passage_velocities_w=None):
         self.targets_w = np.asarray(targets_w, dtype=float)
         self.n_leg = int(len(self.targets_w))
         self.hold_s = float(hold_s)
@@ -177,21 +178,22 @@ class TourPacer:
         #: because the tracking residual (0.15-0.2 m) keeps it outside the 0.3 m gate; a larger last-leg
         #: gate lets the tour finish at the first good pass.  0 keeps the old behaviour.
         self.final_arrive_m = float(final_arrive_m)
+        self.final_settle_speed_mps = (None if final_settle_speed_mps is None
+                                       else float(final_settle_speed_mps))
+        self.arrival_3d = bool(arrival_3d)
+        self.final_pass_by = bool(final_pass_by)
+        self.passage_velocities_w = None if passage_velocities_w is None else np.asarray(passage_velocities_w, dtype=float)
+        if self.passage_velocities_w is not None and self.passage_velocities_w.shape != (self.n_leg, 3):
+            raise ValueError("passage_velocities_w must contain one 3-D velocity per waypoint")
         #: >0 enables the PASSED-THE-WAYPOINT arrival test (see `step`); 0 keeps the old
         #: radius-only test, so every existing caller behaves exactly as before
         self.pass_by_m = float(pass_by_m)
-        #: ALONG-TRACK bound for the pass-by test.  0 keeps the historical half-plane test
-        #: (`along >= 0` with no upper bound), which is WRONG on any leg that runs parallel to the
-        #: outgoing direction: MEASURED missionA-cp-01, the pacer declared "ARRIVED at waypoint 2:
-        #: the vehicle is 13.780 m from it" -- twice per lap, because the aircraft was on the same
-        #: line as the outgoing leg and `along >= 0, lateral ~ 0` is satisfied 13 m away.  That run
-        #: scored 13/13 by self-report while the truth visited 7/13 (scripts/verify_waypoints.py).
-        #: With `pass_by_long_m = L` an arrival also has to be within L metres PAST the waypoint,
-        #: i.e. the test becomes a box instead of a half-plane.
+        # 正值限制穿越前后定位点的沿程距离，避免长跳变伪造到达。
         self.pass_by_long_m = float(pass_by_long_m)
         #: per-waypoint dwells, or None for "entry_hold_s at the entry, hold_s at every other waypoint"
         self.holds = None if holds is None else [float(h) for h in holds]
         self.leg_timeout_s = float(leg_timeout_s)
+        self.scale_leg_timeout = bool(scale_leg_timeout)
         self.arm_above_m = float(arm_above_m)
         self.arm_move_m = float(arm_move_m)
         self.arm_near_m = float(arm_near_m)
@@ -211,6 +213,11 @@ class TourPacer:
         self.t_inside = None           # when the vehicle first came inside arrive_m without being slow
         self.done = False
         self.t_done = None
+        self.failed = False
+        self.failure_reason = None
+        self.last_position_w = None
+        self._leg_previous_w = None
+        self._leg_deadline = None
         self.tour_t0 = now
         self.t_warn = now
         #: which leg's arrival rule has already been printed (see the arrival block in `step`)
@@ -226,6 +233,12 @@ class TourPacer:
     def dwelling(self) -> bool:
         """True while the corner just reached is being held -- i.e. the command stream's HOVER."""
         return self.t_hold is not None
+
+    @property
+    def trajectory_flag(self) -> int:
+        if self.failed:
+            return TRAJECTROY_STATUS_ABORT
+        return TRAJECTORY_STATUS_COMPLETED if self.done else TRAJECTORY_STATUS_READY
 
     @property
     def target_w(self):
@@ -320,17 +333,18 @@ class TourPacer:
         self.i_leg += 1
         self.armed, self.t_armed, self.t_hold, self.t_inside = False, None, None, None
         self.p_start_w = None
+        self._leg_previous_w = None
         self.log("LEG %d (waypoint %d, %.3f m from waypoint %d): the dwell is over, the next waypoint is "
                  "commanded" % (self.i_leg + 1, self.i_leg + 1, self.seg_len_w(self.i_leg), self.i_leg))
 
     def step(self, p_w, v_h, now):
-        """One pacing tick.  `p_w` is the vehicle in W from the caller's OWN odometry, or None; `v_h` its
-        horizontal speed in m/s, or None when the caller has no velocity source.
+        """One pacing tick.  `p_w` is the caller's W odometry, or None.  `v_h` is the speed in m/s
+        (horizontal by default, full norm for 3-D arrival), or None without velocity data.
 
-        Returns nothing: the caller reads `dwelling` / `done` / `i_leg` afterwards.  The log lines are the
+        Returns nothing: the caller reads `dwelling` / `done` / `failed` / `i_leg` afterwards.  The log lines are the
         record of which leg armed when and of WHAT THE ARRIVAL MEASURED, because a flight's log is evidence.
         """
-        if self.done:
+        if self.done or self.failed:
             return
         # ★ odom_n / odom_wall ARE THE EVIDENCE FOR "the plan box lost its odometry", SO THEY MUST
         #   BE COUNTED ★  They were initialised in __init__ and never updated again, so every message
@@ -339,24 +353,40 @@ class TourPacer:
         #   MEASURED, and it cost real debugging time twice: missionA-nz-02 and missionA-ne-02 both
         #   reported "0 pose samples" while the caller's own odometry counter had reached 16885,
         #   i.e. odometry was arriving the whole time and the log was lying about it.
+        previous_w = self._leg_previous_w
+        self._leg_previous_w = None
         if p_w is not None:
+            p_w = np.asarray(p_w, dtype=float)
+            if not np.all(np.isfinite(p_w)):
+                p_w = None
+        if p_w is not None:
+            self.last_position_w = p_w.copy()
+            self._leg_previous_w = self.last_position_w
             self.odom_n += 1
             self.odom_wall = now
         if self.p_first is None and p_w is not None:
             self.p_first = np.asarray(p_w, dtype=float).copy()
-        target_w = self.target_w[:2]
         if not self.armed:
             if self._arm(p_w, now):
                 self.armed, self.t_armed = True, now
                 self.p_start_w = None if p_w is None else np.asarray(p_w, dtype=float).copy()
                 start = self.leg_start_w()
                 d_start = float("inf") if start is None else float(np.linalg.norm(p_w[:2] - start[:2]))
+                length = self.seg_len_w(self.i_leg)
+                if not math.isfinite(length) and start is not None:
+                    length = float(np.linalg.norm(self.target_w - start))
+                predicted_s = length / self.leg_speed if self.leg_speed > 0.0 else float("nan")
+                timeout_s = self.leg_timeout_s
+                if self.scale_leg_timeout and math.isfinite(predicted_s):
+                    # 保留给避障和等待的时间，同时让 100 m 航段可以按巡航速度飞完。
+                    timeout_s += predicted_s
+                self._leg_deadline = now + timeout_s
                 self.log("LEG %d (waypoint %d -> %d ): the vehicle is %.3f m from the leg's start "
                          "-- flight clock ARMED (arrival gate %.3f m, settle %.3f m/s within %.1f s, "
                          "timeout %.1f s, predicted %.1f s at %.2f m/s)"
                          % (self.i_leg + 1, self.i_leg, self.i_leg + 1, d_start, self.arrive_m,
-                            self.settle_speed_mps, self.settle_s, self.leg_timeout_s,
-                            self.seg_len_w(self.i_leg) / self.leg_speed, self.leg_speed))
+                            self.settle_speed_mps, self.settle_s, timeout_s,
+                            predicted_s, self.leg_speed))
             elif now - self.t_warn > self.warn_period_s:
                 self.t_warn = now
                 self.log("LEG %d has not started: the vehicle has not left the pad (altitude %.3f m, "
@@ -401,25 +431,36 @@ class TourPacer:
         # which is how the first version of this fix failed on the replay.  The bound is a fraction of the
         # arrival gate: a leg whose endpoints are within `arrive_m / 10` horizontally cannot be the leg that
         # carries the arrival, so it is the vertical one.  For the 0.06 m gate that is 6 mm.
+        tgt = self.target_w
+        vertical_leg = self.vertical_leg()
+        final_leg = self.i_leg + 1 >= self.n_leg
+        strict_settle = self.final_settle_speed_mps if final_leg else None
+        settle_speed = self.settle_speed_mps if strict_settle is None else strict_settle
+        gate = self.arrive_m + (self.vertical_arrive_slack_m if vertical_leg else 0.0)
+        if not vertical_leg and final_leg:
+            if self.final_pass_by and self.final_arrive_m > 0.0:
+                gate = self.final_arrive_m
+            else:
+                gate = max(gate, self.final_arrive_m)
         if p_w is None:
             d = float("inf")
         else:
             start_w = self.leg_start_w()
-            tgt = np.asarray(self.target_w, dtype=float)
-            vertical_leg = self.vertical_leg()
             # A CLIMB LEG'S GATE IS NOT A CORNER'S GATE.  `arrive_m` (0.06 m) is the number B3's corner
             # arrivals were scored against; on a CLIMB the quantity that is flown and measured is the
             # HEIGHT, and this stack's altitude datum carries a measured ~0.1 m term (the L->W calibration's
             # t_z is +0.1156 m; A4's own datum line reads D -0.098 m in flight), so a 0.06 m gate on a 2.5 m
             # climb would ask for the datum to be perfect.  A vertical leg therefore gets
             # `vertical_arrive_slack_m` on top of the gate.  No other leg's gate changes.
-            gate = self.arrive_m + (self.vertical_arrive_slack_m if vertical_leg else 0.0)
-            if (not vertical_leg) and self.i_leg + 1 >= self.n_leg and self.final_arrive_m > 0.0:
-                gate = max(gate, self.final_arrive_m)
-            if vertical_leg:
-                d = abs(float(p_w[2]) - float(tgt[2]))            # the climb's height error
+            if self.arrival_3d:
+                d = float(np.linalg.norm(p_w - tgt))
+                rule = "3-D distance"
+            elif vertical_leg:
+                d = abs(float(p_w[2]) - float(tgt[2]))
+                rule = "the HEIGHT (this leg has no horizontal extent)"
             else:
-                d = float(np.linalg.norm(p_w[:2] - tgt[:2]))      # the horizontal error, as before
+                d = float(np.linalg.norm(p_w[:2] - tgt[:2]))
+                rule = "the HORIZONTAL distance (this leg has horizontal extent)"
             # THE DECISION IS PRINTED, ONCE PER LEG.  This line exists because the rule below was BELIEVED
             # to be in force and `RECT31-accept`'s own log said otherwise; a replay of that flight's recorded
             # odometry through this module is what settled it, and `RECT32-accept` then measured the second
@@ -428,9 +469,7 @@ class TourPacer:
                 self._leg_logged = self.i_leg
                 self.log("LEG %d arrival rule: TESTING %s; horizontal error %.4f m, 3-D error %.4f m, "
                          "height error %.4f m, gate %.3f m; leg_start_w=%s target_w=%s p_w=%s"
-                         % (self.i_leg + 1,
-                            "the HEIGHT (this leg has no horizontal extent)" if vertical_leg
-                            else "the HORIZONTAL distance (this leg has horizontal extent)",
+                         % (self.i_leg + 1, rule,
                             float(np.linalg.norm(p_w[:2] - tgt[:2])),
                             float(np.linalg.norm(np.asarray(p_w, dtype=float) - tgt)),
                             abs(float(p_w[2]) - float(tgt[2])), gate,
@@ -438,63 +477,84 @@ class TourPacer:
                             np.round(tgt, 4), np.round(np.asarray(p_w, float), 4)))
         self.arrival_residual_w = d
         self.settle_speed_seen = v_h
-        # ★ "PASSED THE WAYPOINT" -- an alternative arrival test for CONTINUOUS flight ★
-        #   A radius test can only fire while the vehicle is near the corner, and being near the
-        #   corner is exactly what a fast 90 deg turn cannot do: the cut of a corner of radius R is
-        #   R*(sqrt(2)-1), so at the 5 m/s / max_acc 9 envelope (R ~ 2.8 m) it is ~1.2 m, and any
-        #   plan that carries speed swings wider than a small box.  MEASURED missionA-pl-01, with the
-        #   thin layer pushing each goal 6 m past the corner: the vehicle flew for 300 s and the
-        #   pacer declared ONE waypoint, because it never came inside 1.5 m of a corner.
-        #   This test asks the question the mission actually cares about -- did the path go PAST the
-        #   waypoint, on the correct side, within a box -- so a smooth pass counts and a wide cut
-        #   does not silently hang the tour.  `pass_by_m = 0` leaves the old behaviour untouched.
-        passed = False
-        if self.pass_by_m > 0.0 and p_w is not None and not vertical_leg \
-                and self.i_leg + 1 < self.n_leg:
-            out = np.asarray(self.targets_w[self.i_leg + 1], dtype=float) - np.asarray(tgt, dtype=float)
-            n_out = float(np.linalg.norm(out[:2]))
-            if n_out > 1e-6:
-                u = out[:2] / n_out
-                rel = np.asarray(p_w[:2], dtype=float) - np.asarray(tgt[:2], dtype=float)
-                along = float(rel @ u)
-                lateral = float(np.linalg.norm(rel - along * u))
-                passed = (along >= 0.0) and (lateral <= self.pass_by_m)
-                if passed and self.pass_by_long_m > 0.0 and along > self.pass_by_long_m:
-                    passed = False        # a box, not a half-plane: see pass_by_long_m
-                if passed and self._leg_logged != self.i_leg:
-                    self._leg_logged = self.i_leg
-                    self.log("LEG %d PASSED the waypoint (continuous): along +%.2f m past it, "
-                             "lateral %.2f m (box %.2f m) -- no stop required"
-                             % (self.i_leg + 1, along, lateral, self.pass_by_m))
-        if (d <= gate or passed) and v_h is not None and v_h < self.settle_speed_mps:
-            self._arrive(d, now, capped=False)
+        pass_velocity = None if self.passage_velocities_w is None else self.passage_velocities_w[self.i_leg, :2]
+        moving_goal = (self.pass_by_m > 0 and not vertical_leg and self.hold_for(self.i_leg) <= 0
+                       and pass_velocity is not None and np.linalg.norm(pass_velocity) > 1e-6)
+        in_gate = d <= gate and not moving_goal
+        # 水平过点航段到达位置门限或穿过航点平面即可推进。
+        if (self.pass_by_m > 0.0 and p_w is not None and not vertical_leg
+                and (not final_leg or self.final_pass_by) and self.hold_for(self.i_leg) <= 0.0):
+            crossed = self._crossing_distance(previous_w, p_w, tgt, pass_velocity if moving_goal else None)
+            crossing_gate = gate if final_leg and self.final_arrive_m > 0.0 else self.pass_by_m
+            if in_gate or crossed <= crossing_gate:
+                self._arrive(min(d, crossed), now, capped=False, flythrough=True)
+                return
+        if in_gate and v_h is not None and v_h <= settle_speed:
+            self._arrive(d, now, capped=False, settle_speed=settle_speed)
             return
-        if d <= gate or passed:
+        if in_gate and strict_settle is None:
             if self.t_inside is None:
                 self.t_inside = now
             elif now - self.t_inside >= self.settle_s:
                 self._arrive(d, now, capped=True)
-            return
-        self.t_inside = None
-        if now - self.t_armed > self.leg_timeout_s:
+                return
+        else:
+            self.t_inside = None
+        if now > self._leg_deadline:
+            self.failed = True
+            outcome = ("terminal waypoint did not settle" if strict_settle is not None and d <= gate
+                       else "waypoint was never reached")
+            self.failure_reason = "leg %d timeout: %s" % (self.i_leg + 1, outcome)
             self.log("LEG %d TIMEOUT: THE VEHICLE NEVER ARRIVED -- it is %s from the commanded waypoint "
                      "%d after %.1f s of flight (gate %.3f m), %d pose samples on %s, the newest %.1f s "
-                     "old.  Advancing to the next waypoint so a missed arrival cannot hang the mission."
+                     "old.  TOUR FAILED."
                      % (self.i_leg + 1, "not known" if p_w is None else "%.3f m" % d, self.i_leg + 1,
-                        now - self.t_armed, self.arrive_m, self.odom_n, self.odom_label,
+                        now - self.t_armed, gate, self.odom_n, self.odom_label,
                         now - self.odom_wall))
-            self._advance(now)
 
-    def _arrive(self, d, now, capped):
-        """The arrival is declared: inside `arrive_m` and (settled, or the settle cap expired)."""
+    def _crossing_distance(self, previous_w, p_w, target_w, axis=None):
+        """用相邻定位点确认正向穿过航点平面，避免把平面另一侧的静止点当成到达。"""
+        if previous_w is None:
+            return float("inf")
+        if axis is None and self.i_leg + 1 < self.n_leg:
+            axis = self.targets_w[self.i_leg + 1, :2] - target_w[:2]
+        elif axis is None:
+            start_w = self.leg_start_w()
+            if start_w is None:
+                return float("inf")
+            axis = target_w[:2] - start_w[:2]
+        length = float(np.linalg.norm(axis))
+        if length <= 1e-6:
+            return float("inf")
+        direction = axis / length
+        start = previous_w[:2] - target_w[:2]
+        end = p_w[:2] - target_w[:2]
+        before, after = float(start @ direction), float(end @ direction)
+        if not before < 0.0 <= after:
+            return float("inf")
+        if self.pass_by_long_m > 0.0 and max(-before, after) > self.pass_by_long_m:
+            return float("inf")
+        intersection = previous_w + (p_w - previous_w) * (-before / (after - before))
+        error = intersection - target_w
+        return float(np.linalg.norm(error if self.arrival_3d else error[:2]))
+
+    def _arrive(self, d, now, capped, flythrough=False, settle_speed=None):
+        """确认通过航点，或在固定驻留点满足稳定条件后推进。"""
         self.t_inside = None
         hold = self.hold_for(self.i_leg)
         flight_s = "n/a" if self.t_armed is None else "%.1f" % (now - self.t_armed)
+        if flythrough:
+            self.log("ARRIVED at waypoint %d: passed within %.3f m after %s s of flight -- continuous pass"
+                     % (self.i_leg + 1, d, flight_s))
+            self._advance(now)
+            return
+        if settle_speed is None:
+            settle_speed = self.settle_speed_mps
         self.log("ARRIVED at waypoint %d: the vehicle is %.3f m from it (gate %.3f m) after %s s of "
                  "flight; SETTLED to %.3f m/s (threshold %.3f m/s%s) -- %s"
                  % (self.i_leg + 1, d, self.arrive_m, flight_s,
                     0.0 if self.settle_speed_seen is None else self.settle_speed_seen,
-                    self.settle_speed_mps,
+                    settle_speed,
                     ", settle cap %.1f s expired" % self.settle_s if capped else "",
                     "the %.1f s dwell starts NOW, on the settled arrival, not on the first radius "
                     "crossing" % hold if hold > 0 else
@@ -596,9 +656,10 @@ class CmdStream:
         """
         i = min(self.pacer.i_leg, len(self.targets_l) - 1)
         p = self.targets_l[i]
-        flag = TRAJECTORY_STATUS_COMPLETED if self.pacer.done else TRAJECTORY_STATUS_READY
+        if self.pacer.failed and self.calib is not None and self.pacer.last_position_w is not None:
+            p = self.calib.R_WL.T @ (self.pacer.last_position_w - self.calib.t_WL)
         s = CmdSample(p, np.zeros(3), np.zeros(3), self.leg_yaw(), 0.0,
-                      self.trajectory_id + i, flag, self.frame_id)
+                      self.trajectory_id + i, self.pacer.trajectory_flag, self.frame_id)
         self.last = s
         return s
 

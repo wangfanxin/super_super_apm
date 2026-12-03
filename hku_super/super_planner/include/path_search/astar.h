@@ -75,6 +75,7 @@ namespace path_search {
     const int UNKNOWN_AS_FREE = (1 << 4);
     const int USE_INF_NEIGHBOR = (1 << 5);
     const int DONT_USE_INF_NEIGHBOR = (1 << 6);
+    const int HORIZONTAL = (1 << 7);
 
     class Astar {
 
@@ -85,6 +86,8 @@ namespace path_search {
         const double tie_breaker_ = 1.0 + 1e-5;
         rog_map::vec_Vec3i sorted_pts;
         rog_map::vec_Vec3i neighbor_list;
+        double robot_body_radius_{0.0};
+        bool check_horizontal_body_{false};
 
         vector<GridNodePtr> grid_node_buffer_;
 
@@ -103,6 +106,7 @@ namespace path_search {
             bool unknown_as_occ{false};
             bool unknown_as_free{false};
             bool use_inf_neighbor{false};
+            bool horizontal{false};
             double resolution;
             rog_map::Vec3i local_map_center_id_g;
             rog_map::Vec3f local_map_center_d;
@@ -127,6 +131,11 @@ namespace path_search {
 
         bool neighborHaveOne(const rog_map::GridType &type, const rog_map::Vec3i &src_id);
 
+        rog_map::vec_Vec3i bodyClearanceCells(const rog_map::Vec3f &start, const rog_map::Vec3f &end,
+                                              const rog_map::Vec3i &origin, bool edge_only) const;
+
+        bool bodyCellsClear(const rog_map::vec_Vec3i &offsets, const rog_map::Vec3i &origin) const;
+
         RET_CODE setup(const rog_map::Vec3f &start_pt, const rog_map::Vec3f &goal_pt, const int &flag,
                        const double &searching_horizon = 9999);
 
@@ -147,6 +156,13 @@ namespace path_search {
         void setVisualProcessEn(const bool &en);
 
         void setFineInfNeighbors(const int & neighbor_step);
+        void setBodyClearance(double radius, bool check_horizontal) {
+            robot_body_radius_ = radius;
+            check_horizontal_body_ = check_horizontal;
+        }
+
+        bool isBodyLineFree(const rog_map::Vec3f &start, const rog_map::Vec3f &end) const;
+        bool hasNearbyObstacle(const rog_map::Vec3f &start, const rog_map::Vec3f &end) const;
 
         RET_CODE pointToPointPathSearch(const rog_map::Vec3f &start_pt, const rog_map::Vec3f &end_pt,
                                         const int &flag,

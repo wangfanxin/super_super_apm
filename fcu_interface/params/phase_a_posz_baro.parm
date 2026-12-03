@@ -21,3 +21,5 @@ EK3_SRC2_POSZ 1
 EK3_SRC2_VELZ 0
 EK3_SRC3_POSZ 1
 EK3_SRC3_VELZ 0
+# Retain ArduPilot's original origin reporting for the barometer-based height profile.
+EK3_OGN_HGT_MASK 0

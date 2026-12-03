@@ -559,7 +559,7 @@ def main() -> int:
     csv = None
     if args.csv:
         csv = open(args.csv, "w", buffering=1)
-        csv.write("t_us,inst,pn,pe,pd,vn,ve,vd,qw,qx,qy,qz,wx,wy,wz,ax,ay,az\n")
+        csv.write("t_us,inst,pn,pe,pd,vn,ve,vd,qw,qx,qy,qz,wx,wy,wz,ax,ay,az,t_sim_us\n")
         csv.flush()
 
     fan = None
@@ -621,11 +621,12 @@ def main() -> int:
                     except OSError:
                         pass
             if csv is not None:
-                csv.write("%d,%d,%s,%s,%s\n" % (
+                csv.write("%d,%d,%s,%s,%s,%d\n" % (
                     s.t_us, s.instance,
                     ",".join("%.6f" % x for x in s.p_ned),
                     ",".join("%.6f" % x for x in s.v_ned),
-                    ",".join("%.8f" % x for x in list(s.q_ned) + list(s.gyro) + list(s.accel))))
+                    ",".join("%.8f" % x for x in list(s.q_ned) + list(s.gyro) + list(s.accel)),
+                    s.t_us))
             if sink is not None:
                 sink.publish(s, stats)
                 sink.spin_once()

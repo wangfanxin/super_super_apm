@@ -28,7 +28,8 @@ if [ "${TRUTH_SRC:-simstate}" = "tap" ] || [ "${LEGACY_TAP:-0}" = "1" ]; then
     if [ -x "$AP/build/sitl/bin/arducopter.tap-patched" ]; then
         BIN="$AP/build/sitl/bin/arducopter.tap-patched"
     else
-        echo "WARNING: tap-patched SITL not found; the tap will be silent" >&2
+        echo "SITL native-state binary is missing. Run bash setup/patch_ardupilot_tap.sh --build." >&2
+        exit 1
     fi
 fi
 # --- the five modules (round 22 split) ---------------------------------------------------------
@@ -46,6 +47,12 @@ FAN="${FAN:-14561}"
 # for the LiDAR simulator, /sim/truth/odom + /clock + /sim/rtf for the supervisor/health checks, and writes
 # the tap-format CSV that scripts/accept.py reads.  No mavros, no tap in the flight path.
 TRUTH_SRC="${TRUTH_SRC:-simstate}"    # Phase 1b target state: SIM_STATE via our own client (D3)
+# SUPER SITL 可以在同一停机窗并发启动订阅端。legacy 保留原启动顺序。
+FAST_STARTUP="${FAST_STARTUP:-0}"
+STARTUP_ARG=""
+if [ "$FAST_STARTUP" = 1 ] && [ "$TRUTH_SRC" = simstate ]; then
+    STARTUP_ARG="--fast-startup"
+fi
 # the tap receiver used to live in sim/src/truth_rx.py; it is sim/legacy/truth_rx.py now.  TRUTH_SRC=tap
 # (model-time truth, no wall-clock reconstruction) must not fail just because of the move.
 TRUTH_RX_PY="$SIM/src/truth_rx.py"; [ -f "$TRUTH_RX_PY" ] || TRUTH_RX_PY="$SIM/legacy/truth_rx.py"
@@ -84,7 +91,7 @@ fi
 # ALT_MODE selects the altitude source and therefore WHICH PHASE this flight is evidence for:
 #   baro = step (a), the stepping stone (EK3_SRC1_POSZ = 1 / VELZ = 0)
 #   lio  = step (b), the configuration mission A is defined by (POSZ = 6 / VELZ = 6)
-ALT_MODE="${ALT_MODE:-baro}"
+ALT_MODE="${ALT_MODE:-lio}"
 case "$ALT_MODE" in
     baro) ALT_PARM="$ARD/params/phase_a_posz_baro.parm" ;;
     lio)  ALT_PARM="$ARD/params/phase_a_posz_lio.parm" ;;
@@ -116,6 +123,11 @@ MISSION_PARM="${MISSION_PARM:-$ARD/params/phase_a_mission.parm}"
 GEOFENCE_ENV="${GEOFENCE_M:-}"
 eval "$(python3 "$DSH_ROOT/scripts/world-info.py" --world "$WORLD" --shell)"
 if [ -n "$GEOFENCE_ENV" ]; then GEOFENCE_M="$GEOFENCE_ENV"; fi
+FENCE_ARGS=(--geofence-m "$GEOFENCE_M")
+if [ -n "${GEOFENCE_BOUNDS:-}" ] && [ "${WORLD_FENCE:-0}" = 1 ]; then
+    read -r -a fences <<< "$GEOFENCE_BOUNDS"
+    FENCE_ARGS+=(--geofence-bounds "${fences[@]}")
+fi
 MISSION_NAME="$(basename "$MISSION_PARM" .parm)"
 # EKF_PARM selects HOW MUCH THE EKF TRUSTS THE LIO: `params/ekf_trust_lio.parm` sets every measurement and
 # process noise to the value that has been measured, instead of the firmware's aircraft-scale defaults.
@@ -171,6 +183,7 @@ WORLD_HOLD_S="$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv
 # the mission altitude restores the other profile (the FCU's own take-off controller flies the whole climb),
 # and `VERTICAL_FIRST=0` removes the plan's climb leg with it.
 TAKEOFF_COMMAND_M="${TAKEOFF_COMMAND_M:-0.2}"
+if [ "$TAKEOFF_COMMAND_M" = mission ]; then TAKEOFF_COMMAND_M=$TAKEOFF_ALT; fi
 VERTICAL_FIRST="${VERTICAL_FIRST:-1}"
 VERTICAL_HOLD_S="${VERTICAL_HOLD_S:-3.0}"
 # APPROACH SHAPING (the B1 remedy, 2026-10-15): 0.0 = off, the mission as it has always been flown.  A
@@ -543,7 +556,7 @@ if [ "${PLANNER_DRY_RUN:-0}" = "1" ]; then
 fi
 
 set +u
-source /opt/ros/humble/setup.bash
+source "${ROS_SETUP:?source a ROS 2 Humble or Jazzy environment}"
 source "$WS/install/setup.bash"
 set -u
 export ROS_LOCALHOST_ONLY=1
@@ -581,7 +594,7 @@ if [ -e "$LOCK" ]; then
 fi
 echo "$$:$TAG" > "$LOCK"
 echo "sortie lock : $LOCK ($TAG, pid $$, process group ${PGID_SELF:-?})"
-sleep 1
+[ -n "$STARTUP_ARG" ] || sleep 1
 
 echo "== revisions under test =="
 # THIS REPO'S OWN REVISION FIRST.  MEASURED 2026-10-15: a sortie's log named the ArduPilot revision, the
@@ -648,6 +661,7 @@ echo "   run dir   : $OUT"
 # PHASE 0 (round 24): every sortie carries a manifest -- git HEAD/dirty, the fsm_node binary hash, the
 # SUPER config hash in the module AND in both loader copies, world/calib/parm hashes, ArduPilot revision,
 # resolved paths and the launcher argv.  A sortie directory plus this file is the reproducibility unit.
+cp -- "$WORLD" "$OUT/world_used.yaml" || exit 2
 CFG_NAME="$(printf '%s' "${CMD_ARGS:-}" | sed -n 's/.*--super-config[ =]\([^ ]*\).*/\1/p')"
 CFG_NAME="${CFG_NAME:-super_planner_hex.yaml}"
 MANIFEST_ARGS=""
@@ -655,7 +669,7 @@ MANIFEST_ARGS=""
 [ -n "${EKF:-}" ] && MANIFEST_ARGS="$MANIFEST_ARGS --parm $EKF"
 [ -n "${EXTRA_ARG:-}" ] && MANIFEST_ARGS="$MANIFEST_ARGS --parm $EXTRA_ARG"
 python3 "$DSH_ROOT/scripts/write_manifest.py" --out "$OUT/manifest.json" --tag "$TAG" \
-    --world "$WORLD" --calib "$CALIB" --config "$CFG_NAME" \
+    --world "$WORLD" --calib "$CALIB" --config "$CFG_NAME" --extra "$BIN" \
     --parm "$MISSION_PARM" $MANIFEST_ARGS --argv "$0 $*" \
     >/tmp/manifest-$TAG.log 2>&1 || echo "WARNING: manifest could not be written (see /tmp/manifest-$TAG.log)"
 echo
@@ -784,7 +798,9 @@ stop_stack() {
     for p in "${FSM_PID:-}" "${BRIDGE_PID:-}" "${TRAJ_PID:-}" "${LIO_PID:-}" "${SENSOR_PID:-}" "${RECT_PID:-}"; do
         [ -n "$p" ] && kill "$p" 2>/dev/null
     done
-    kill "${REC_PID:-}" 2>/dev/null
+    for p in "${REC_PID:-}" "${REC10_PID:-}" "${RECIMU_PID:-}"; do
+        [ -n "$p" ] && kill "$p" 2>/dev/null
+    done
     kill "${RECC_PID:-}" 2>/dev/null
     # the SIM_STATE recorder closes its CSV on SIGTERM (it installs a handler); wait for it so the file
     # is complete, and say so if it is not
@@ -857,11 +873,24 @@ stop_stack() {
             echo "truth recorder and SITL stopped; tap.csv and the FCU's BIN are complete"
         fi
     fi
+    # The sensor closes scans.csv and writes its final scan counters after SIGTERM.
+    if [ -n "${SENSOR_PID:-}" ]; then
+        for _ in $(seq 1 20); do
+            kill -0 "$SENSOR_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+        if kill -0 "$SENSOR_PID" 2>/dev/null; then
+            echo "WARNING: the lidar simulator did not stop within 2 s; check scans.csv coverage"
+        else
+            wait "$SENSOR_PID" 2>/dev/null || true
+            SENSOR_PID=""
+        fi
+    fi
     # anything that ignored SIGTERM gets SIGKILL; `cleanup` repeats this on the way out, so nothing is left
     # behind whether the script is exiting normally or not.
     for p in "${EGO_LAUNCH_PID:-}" "${EGO_RELAY_PID:-}" \
              "${FSM_PID:-}" "${BRIDGE_PID:-}" "${TRAJ_PID:-}" "${LIO_PID:-}" "${SENSOR_PID:-}" "${SITL:-}" "${RX_PID:-}" \
-             "${REC_PID:-}" "${RECC_PID:-}" "${RECT_PID:-}"; do
+             "${REC_PID:-}" "${REC10_PID:-}" "${RECIMU_PID:-}" "${RECC_PID:-}" "${RECT_PID:-}"; do
         [ -n "$p" ] && kill -9 "$p" 2>/dev/null
     done
     return 0
@@ -945,10 +974,14 @@ if [ "$TRUTH_SRC" = "simstate" ]; then
     done
     if [ "$_ready" = "1" ]; then
         echo "   truth    : SIM_STATE stream up"
+    elif [ -n "$STARTUP_ARG" ]; then
+        echo "   truth    : no SIM_STATE before startup deadline"
+        tail -20 "$OUT/truth_rx.log"
+        exit 1
     else
         echo "   truth    : WARNING no SIM_STATE within 60 s -- flying anyway (the sensor will report)"
     fi
-    sleep 1
+    [ -n "$STARTUP_ARG" ] || sleep 1
     # ---- PHASE 2 RECORDING BASE, STARTED BEFORE THE PUBLISHERS -------------------------------
     # Launch the bag and the old odometry CSV recorder HERE (before the LiDAR/LIO nodes publish) so the
     # bag covers every LIO sample: rosbag2 subscribes to a topic that appears later (MEASURED 2026-11-25),
@@ -983,23 +1016,9 @@ else
         BAG_PID=""
         BAG_PID2=""
 fi
-    # PHASE 2 TARGET STATE: with BAG=1 there are NO per-topic CSV recorders left; finalize_bag.sh derives
-    # lio.csv from the bag right after the flight, before metrics/accept run.
-    if [ "${BAG:-0}" = "1" ]; then
-        REC_PID=""
-    else
-        $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-odom.py" --topic /lio/robo/odom --csv "$OUT/lio.csv" \
-            --seconds 0 > "$OUT/rec.log" 2>&1 &
-        REC_PID=$!
-        # round 51: record the other two Super-LIO odometry outputs (30 ms time-offset study)
-        $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-odom.py" --topic /lio/odom --csv "$OUT/lio10.csv" \
-            --seconds 0 > "$OUT/rec10.log" 2>&1 &
-        $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-odom.py" --topic /lio/imu/odom --csv "$OUT/lioimu.csv" \
-            --seconds 0 > "$OUT/recimu.log" 2>&1 &
-    fi
 else
-python3 "$TRUTH_RX_PY" --ros --moving --duration 0 --port $TAP --fanout $FAN \
-    --fanout-decimate 6 --csv "$OUT/tap.csv" --save "$OUT/truth_report.txt" \
+$TRUTH_PREFIX python3 "$TRUTH_RX_PY" --ros --moving --duration 0 --port "$TAP" --fanout "$FAN" \
+    --fanout-decimate "${TAP_FANOUT_DECIMATE:-6}" --csv "$OUT/tap.csv" --save "$OUT/truth_report.txt" \
     > "$OUT/truth_rx.log" 2>&1 &
 RX_PID=$!
 sleep 2
@@ -1021,7 +1040,7 @@ else
     SS_PID=""
 fi
 fi
-sleep 1
+[ -n "$STARTUP_ARG" ] || sleep 1
 # THE SENSOR RATES ARE THE HARDWARE'S, NOT TUNING KNOBS (owner, 2026-10-25):
 #    lidar 10 Hz, IMU 200 Hz, 20000 points per scan.
 # They are passed explicitly so the sortie's banner records them rather than relying on the
@@ -1065,40 +1084,40 @@ SENSOR_PID=$!
     >> "$OUT/lidar_imu.log" 2>/dev/null || true
 { echo "  affinity: sitl pid $SITL -> $(taskset -pc "$SITL" 2>/dev/null | sed 's/.*: //')"; } \
     >> "$OUT/sitl.log" 2>/dev/null || true
-sleep 2
+[ -n "$STARTUP_ARG" ] || sleep 2
+kill -0 "$SENSOR_PID" 2>/dev/null || { echo "the LiDAR simulator died:"; tail -20 "$OUT/lidar_imu.log"; exit 1; }
 # ... and the ESTIMATOR gets cores of its own too (`LIO_CORES`): its scan-to-map matching is the other
 # latency-sensitive consumer, and letting it share a core with the sensor it reads is the same mistake.
 LIO_PREFIX=$(pin_cmd "${LIO_CORES:-8-11}")
 
-$LIO_PREFIX ros2 run super_lio super_lio_node --ros-args --params-file "$SLAM_ROOT/config/livox_360.yaml" \
+LIO_BIN="$(ros2 pkg prefix super_lio)/lib/super_lio/super_lio_node"
+$LIO_PREFIX "$LIO_BIN" --ros-args --params-file "$SLAM_ROOT/config/livox_360.yaml" \
     > "$OUT/lio.log" 2>&1 &
 LIO_PID=$!
-sleep 5
+[ -n "$STARTUP_ARG" ] || sleep 5
 kill -0 "$LIO_PID" 2>/dev/null || { echo "the LIO died:"; tail -20 "$OUT/lio.log"; exit 1; }
 
-if [ "$TRUTH_SRC" != "simstate" ] && [ "${BAG:-0}" != "1" ]; then
+if [ "${BAG:-0}" != 1 ]; then
     $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-odom.py" --topic /lio/robo/odom --csv "$OUT/lio.csv" \
         --seconds 0 > "$OUT/rec.log" 2>&1 &
     REC_PID=$!
-    # round 51: also record the other two Super-LIO odometry outputs for the 30 ms time-offset study
-    $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-odom.py" --topic /lio/odom --csv "$OUT/lio10.csv" \
-        --seconds 0 > "$OUT/rec10.log" 2>&1 &
-    $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-odom.py" --topic /lio/imu/odom --csv "$OUT/lioimu.csv" \
-        --seconds 0 > "$OUT/recimu.log" 2>&1 &
+    if [ "${HEAVY_REC:-0}" = 1 ]; then
+        $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-odom.py" --topic /lio/odom --csv "$OUT/lio10.csv" \
+            --seconds 0 > "$OUT/rec10.log" 2>&1 &
+        REC10_PID=$!
+        $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-odom.py" --topic /lio/imu/odom --csv "$OUT/lioimu.csv" \
+            --seconds 0 > "$OUT/recimu.log" 2>&1 &
+        RECIMU_PID=$!
+    fi
 fi
 # The LIO's own registered map is recorded next to the odometry, so a flight's clearance number can be
 # checked against the map the trajectory was built from rather than taken on trust.
 # WITH BAG=1 THE CLOUD CSV IS SKIPPED: it is not read by scripts/accept.py (which uses tap/phase/lio/
 # setpoints/traj), and it was the heaviest per-topic recorder on the AUX cores.  The bag takes the cloud in
 # BAG_TOPICS=full instead; keeping both at once was MEASURED (2026-11-25) to starve the LiDAR simulator.
-if [ "${BAG:-0}" = "1" ] || [ "${LIGHT:-0}" = "1" ]; then
-    RECC_PID=""
-else
-    if [ "${HEAVY_REC:-1}" = "1" ]; then
-        $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-cloud.py" --topic /lio/cloud_world --csv "$OUT/cloud.csv" \
-    else
-        echo "   recorders      : HEAVY_REC=0 -> /lio/cloud_world NOT recorded (accept.py does not need cloud.csv)" | tee -a "$OUT/manifest.json" >/dev/null 2>&1 || true
-    fi
+RECC_PID=""
+if [[ ${BAG:-0} != 1 && ${LIGHT:-0} != 1 && ${HEAVY_REC:-0} = 1 ]]; then
+    $AUX_PREFIX python3 "$DSH_ROOT/scripts/record-cloud.py" --topic /lio/cloud_world --csv "$OUT/cloud.csv" \
         --decimate 40 --scans 3 > "$OUT/reccloud.log" 2>&1 &
     RECC_PID=$!
 fi
@@ -1135,7 +1154,23 @@ fi
 # PHASE 2 (round 24): the recording BASE.  With BAG=1 the whole sortie is also recorded as one rosbag2
 # (QoS-aware, see scripts/bag_qos.yaml); scripts/bag_to_csv.py derives the CSV layer from it, so the
 # analysis/acceptance code keeps reading the same files.  Both are recorded during the transition.
-sleep 3
+if [ -n "$STARTUP_ARG" ]; then
+    # LIO 自身按传感时钟完成 3 s 静止 IMU 初始化，再报告地图就绪。
+    _ready_at=$((SECONDS + 25))
+    until grep -q "Map init done" "$OUT/lio.log"; do
+        kill -0 "$SENSOR_PID" 2>/dev/null || { echo "LiDAR stopped before LIO map initialization"; exit 1; }
+        kill -0 "$LIO_PID" 2>/dev/null || { echo "LIO stopped before map initialization"; tail -20 "$OUT/lio.log"; exit 1; }
+        if [ "$SECONDS" -ge "$_ready_at" ]; then
+            echo "LIO map was not ready within 25 s"
+            tail -20 "$OUT/lio.log"
+            exit 1
+        fi
+        sleep 0.1
+    done
+    echo "   startup   : LIO map initialized"
+else
+    sleep 3
+fi
 
 echo "== flying =="
 # THE EGO STACK, WHEN THE PLANNER NEEDS ONE, AND IT IS TWO MORE PROCESSES.  This is the piece that made
@@ -1205,7 +1240,13 @@ fi
 # `trajectory_flag = COMPLETED`.  With PLANNER=ego this process is `planner/ego_source.py`: it asks the ego
 # node for one goal at a time and samples the B-spline it gets back.
 # PLANNER=$PLANNER (see the knob block): the file is chosen there and named in the banner above.
-$PLANNER_PREFIX python3 "$PLANNER_FILE" $PLANNER_ARGS > "$OUT/traj.log" 2>&1 &
+read -r -a planner_argv <<< "$PLANNER_ARGS"
+if [ "$PLANNER_FILE" = "$BRIDGE/thin/planner_source_super.py" ]; then
+    planner_argv+=(--world "$WORLD")
+    if [ "$NAV_SOURCE" = lio ]; then planner_argv+=(--calib-file "$CALIB_FILE"); fi
+    if [ "$ALT_MODE" = baro ]; then planner_argv+=(--fcu-altitude); fi
+fi
+$PLANNER_PREFIX python3 "$PLANNER_FILE" "${planner_argv[@]}" > "$OUT/traj.log" 2>&1 &
 TRAJ_PID=$!
 
 # THE BRIDGE, ITS OWN PROCESS AND ITS OWN ENDPOINT (serial0).  It carries the estimator feed (331) from the
@@ -1254,7 +1295,7 @@ merged)
         $YAW_ARG ${BRIDGE_ARGS:-} \
         --setpoint-log "$OUT/setpoints.csv" --wire-log "$OUT/wire.csv" --nav-log "$OUT/nav.csv" \
         --alt "$TAKEOFF_ALT" --takeoff-command-m "$TAKEOFF_COMMAND_M" \
-        --hold 3.0 --geofence-m "$GEOFENCE_M" $SUP_TRIGGER ${SUP_ARGS:-} \
+        --hold 3.0 "${FENCE_ARGS[@]}" $SUP_TRIGGER $STARTUP_ARG ${SUP_ARGS:-} \
         --fcu-odom-topic /fcu/odom \
         --phase-log "$OUT/phase.csv" > "$OUT/fcu_client.log" 2>&1
     SUP_RC=$?
@@ -1287,7 +1328,7 @@ esac
 if [ "$FCU_CLIENT" = "legacy" ]; then
 $AUX_PREFIX python3 "$BRIDGE/supervisor/supervisor.py" --mav "tcp:127.0.0.1:${PORT1:-5781}" $CALIB_ARG \
     --alt "$TAKEOFF_ALT" --takeoff-command-m "$TAKEOFF_COMMAND_M" \
-    --hold 3.0 --geofence-m "$GEOFENCE_M" $SUP_TRIGGER ${SUP_ARGS:-} \
+    --hold 3.0 "${FENCE_ARGS[@]}" $SUP_TRIGGER $STARTUP_ARG ${SUP_ARGS:-} \
     --phase-log "$OUT/phase.csv" > "$OUT/supervisor.log" 2>&1
 SUP_RC=$?
 cat "$OUT/supervisor.log"

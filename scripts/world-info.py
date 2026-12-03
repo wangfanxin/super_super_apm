@@ -120,7 +120,8 @@ def main() -> int:
     # A world whose mission lies outside its own arena is a geometry error that a flight would only
     # reveal as a mysterious geofence abort (MEASURED 2026-10-14: a 12 m corridor world generated with
     # --cells 18 puts the arena walls at +-9 m and the last corner at 12.5 m).  Say it here instead.
-    outside = [c for c in d["corners"] if abs(c[0]) > d["geofence_m"] or abs(c[1]) > d["geofence_m"]]
+    x, y = d["arena"]["x"], d["arena"]["y"]
+    outside = [c for c in d["corners"] if not (x[0] <= c[0] <= x[1] and y[0] <= c[1] <= y[1])]
     if outside:
         print("WARNING: %d of %d corners lie outside the geofence (%.2f m): %s"
               % (len(outside), len(d["corners"]), d["geofence_m"],
@@ -132,6 +133,7 @@ def main() -> int:
     if args.shell:
         print('CORNERS="%s"' % ";".join("%.4f,%.4f,%.4f" % (c[0], c[1], c[2]) for c in d["corners"]))
         print("GEOFENCE_M=%.2f" % d["geofence_m"])
+        print("GEOFENCE_BOUNDS='%g %g %g %g'" % (*x, *y))
         # the mission altitude is the corners' own; takeoff_alt is what the FCU climbs to first
         print("TAKEOFF_ALT=%.2f" % d["alt"])
         return 0

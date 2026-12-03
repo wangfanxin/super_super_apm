@@ -1,16 +1,126 @@
 
 #include "lio/super_lio.h"
 
+#include <Eigen/Eigenvalues>
+#include <algorithm>
+#include <cmath>
+#include <optional>
 #include <sys/resource.h>
 #include <tbb/parallel_for.h>
 #include <tbb/blocked_range.h>
 #include <tbb/concurrent_vector.h>
 #include <tbb/enumerable_thread_specific.h>
+#include <vector>
 
 
 using namespace BASIC;
 
 namespace LI2Sup{
+
+namespace {
+
+struct FloorPlane {
+  V3d up;
+  double depth;
+  size_t support;
+};
+
+constexpr double kFloorMinRadiusSquared = 0.36;
+constexpr double kFloorInlierDistance = 0.02;
+constexpr double kFloorMaxInnovation = 0.30;
+constexpr double kFloorTrackRadiusSquared = 36.0;
+
+template <typename PointT, typename Transform>
+std::optional<FloorPlane> fitFloor(const pcl::PointCloud<PointT>& scan, const Transform& transform,
+                                  double min_z, double max_z, double max_radius_squared) {
+  std::vector<V3d> candidates;
+  std::vector<double> heights;
+  for (const auto& sample : scan.points) {
+    const V3 p = transform(V3(sample.x, sample.y, sample.z));
+    const double radius2 = p.head<2>().squaredNorm();
+    if (p.allFinite() && radius2 >= kFloorMinRadiusSquared && radius2 <= max_radius_squared &&
+        p.z() >= min_z && p.z() <= max_z) {
+      candidates.push_back(p.cast<double>());
+      heights.push_back(p.z());
+    }
+  }
+  if (candidates.size() < 200) {
+    return std::nullopt;
+  }
+
+  const auto middle = heights.begin() + heights.size() / 2;
+  std::nth_element(heights.begin(), middle, heights.end());
+  // Reject points away from the dominant height before fitting its plane.
+  std::vector<V3d> inliers;
+  for (const auto& p : candidates) {
+    if (std::abs(p.z() - *middle) <= 0.075) {
+      inliers.push_back(p);
+    }
+  }
+
+  V3d plane = V3d::Zero();  // z = a*x + b*y + c in the provisional leveled frame.
+  for (int pass = 0; pass < 2; ++pass) {
+    if (inliers.size() < 200) {
+      return std::nullopt;
+    }
+    Eigen::MatrixXd design(inliers.size(), 3);
+    Eigen::VectorXd z(inliers.size());
+    for (size_t i = 0; i < inliers.size(); ++i) {
+      design.row(i) << inliers[i].x(), inliers[i].y(), 1.0;
+      z[i] = inliers[i].z();
+    }
+    plane = design.colPivHouseholderQr().solve(z);
+    inliers.clear();
+    for (const auto& p : candidates) {
+      if (std::abs(p.z() - plane.head<2>().dot(p.head<2>()) - plane.z()) <= kFloorInlierDistance) {
+        inliers.push_back(p);
+      }
+    }
+  }
+
+  if (!plane.allFinite() || inliers.size() < 200 || inliers.size() < 0.6 * candidates.size() ||
+      plane.head<2>().norm() > std::tan(M_PI / 180.0)) {
+    return std::nullopt;
+  }
+
+  Eigen::Vector2d center = Eigen::Vector2d::Zero();
+  Eigen::Matrix2d second_moment = Eigen::Matrix2d::Zero();
+  double squared_error = 0.0;
+  for (const auto& p : inliers) {
+    const Eigen::Vector2d xy = p.head<2>();
+    center += xy;
+    second_moment += xy * xy.transpose();
+    const double error = p.z() - plane.head<2>().dot(xy) - plane.z();
+    squared_error += error * error;
+  }
+  const double support = static_cast<double>(inliers.size());
+  center /= support;
+  const Eigen::Matrix2d covariance = second_moment / support - center * center.transpose();
+  const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> spread(covariance, Eigen::EigenvaluesOnly);
+  if (spread.info() != Eigen::Success || spread.eigenvalues().minCoeff() < 0.35 * 0.35 ||
+      squared_error / support > 0.015 * 0.015) {
+    return std::nullopt;
+  }
+
+  const V3d normal(-plane.x(), -plane.y(), 1.0);
+  return FloorPlane{normal.normalized(), -plane.z() / normal.norm(), inliers.size()};
+}
+
+std::optional<FloorPlane> fitLaunchFloor(const LidarData& scan, const M3& imu_rotation) {
+  if (!scan.pc) {
+    return std::nullopt;
+  }
+  const auto to_level = [&imu_rotation](const V3& p) -> V3 {
+    return imu_rotation * (g_lidar_imu * p);
+  };
+  auto fit = fitFloor(*scan.pc, to_level, -0.8, -0.08, 9.0);
+  if (fit && (fit->depth < 0.10 || fit->depth > 0.65)) {
+    fit.reset();
+  }
+  return fit;
+}
+
+}  // namespace
 
 inline bool calc_plane_coeff(const int N, const std::array<V3, 5>& points, std::array<double, 4>& abcd)
 {
@@ -113,22 +223,50 @@ void SuperLIO::process(){
 
 
 bool SuperLIO::kf_init(){
-  static int imu_cout = 0;
+  static int imu_count = 0;
+  static double first_imu_time = 0.0;
+  static double last_imu_time = 0.0;
   static V3 mean_gyro = V3::Zero();
   static V3 mean_acce = V3::Zero();
+  static LidarData previous_scan;
+  static LidarData latest_scan;
 
-  for(auto& imu: measures_.imu){
-    imu_cout ++;
-    mean_gyro += (imu.gyr - mean_gyro) / imu_cout;
-    mean_acce += (imu.acc - mean_acce) / imu_cout;
-  }
-
-  /// 100 Hz for 1 second.
-  if(imu_cout < 50){
+  if (measures_.imu.empty()) {
     return false;
   }
 
-  V3 gravity = - mean_acce * g_gravity_norm / mean_acce.norm();
+  if (g_kf_level_with_launch_floor && measures_.lidar.pc && !measures_.lidar.pc->empty() &&
+      (!latest_scan.pc || measures_.lidar.end_time > latest_scan.end_time)) {
+    previous_scan = latest_scan;
+    latest_scan = measures_.lidar;
+  }
+
+  for (const auto& imu : measures_.imu) {
+    if (!std::isfinite(imu.secs) || !imu.gyr.allFinite() || !imu.acc.allFinite() ||
+        (imu_count > 0 && imu.secs <= last_imu_time)) {
+      continue;
+    }
+    if (imu_count == 0) {
+      first_imu_time = imu.secs;
+    }
+    last_imu_time = imu.secs;
+    ++imu_count;
+    mean_gyro += (imu.gyr - mean_gyro) / imu_count;
+    mean_acce += (imu.acc - mean_acce) / imu_count;
+  }
+
+  const double elapsed = last_imu_time - first_imu_time;
+  const double accel_norm = mean_acce.norm();
+  if (imu_count < 50 || elapsed < g_kf_imu_init_duration_s ||
+      !std::isfinite(accel_norm) || accel_norm < 1e-6) {
+    return false;
+  }
+
+  LOG(INFO) << "[SuperLIO] IMU initialization: " << imu_count << " samples over "
+            << elapsed << " s, gyro mean rad/s [" << mean_gyro.transpose()
+            << "], accelerometer mean m/s^2 [" << mean_acce.transpose() << "]";
+
+  V3 gravity = - mean_acce * g_gravity_norm / accel_norm;
   V3 ref_gravity(0, 0, - g_gravity_norm);
   M3 init_rot = Quat::FromTwoVectors(gravity, ref_gravity).toRotationMatrix();
   V3 n = init_rot.col(0);
@@ -136,9 +274,33 @@ bool SuperLIO::kf_init(){
 
   M3 R_yaw_inv = Eigen::AngleAxis<scalar>(-yaw, V3::UnitZ()).toRotationMatrix(); 
 
-  // init_rot represents the IMU orientation after gravity alignment (level orientation).
-  // Perform LiDAR leveling correction, then transform the orientation into the robot frame.
-  M3 rot = g_lidar_robo_yaw * R_yaw_inv * init_rot;  
+  M3 rot = g_lidar_robo_yaw * R_yaw_inv * init_rot;
+  const float imu_scale = g_gravity_norm / accel_norm;
+  V3 accel_bias = V3::Zero();
+  if (g_kf_level_with_launch_floor) {
+    const auto first = fitLaunchFloor(previous_scan, rot);
+    const auto second = fitLaunchFloor(latest_scan, rot);
+    previous_scan = {};
+    latest_scan = {};
+    if (first && second && first->up.dot(second->up) >= std::cos(0.15 * M_PI / 180.0) &&
+        std::abs(first->depth - second->depth) <= 0.025) {
+      const V3 up = (first->up + second->up).normalized().cast<scalar>();
+      rot = Quat::FromTwoVectors(up, V3::UnitZ()).toRotationMatrix() * rot;
+      // Keep the parked specific force consistent with the corrected orientation.
+      accel_bias = imu_scale * mean_acce + rot.transpose() * ref_gravity;
+      LOG(INFO) << "[SuperLIO] Launch floor leveling: "
+                << std::atan2(up.head<2>().norm(), up.z()) * 180.0 / M_PI
+                << " deg, supports " << first->support << "/" << second->support
+                << ", accelerometer bias m/s^2 [" << accel_bias.transpose() << "]";
+      if (g_kf_track_level_floor) {
+        floor_z_ = g_odom_robo.t_.z() - 0.5 * (first->depth + second->depth);
+        LOG(INFO) << "[SuperLIO] Tracking the measured level floor at z=" << *floor_z_ << " m";
+      }
+    } else {
+      LOG(INFO) << "[SuperLIO] IMU gravity retained: no two agreeing launch floor fits"
+                << " (valid fits " << static_cast<bool>(first) << "/" << static_cast<bool>(second) << ")";
+    }
+  }
 
   ESKF::Options options;
   options.gyro_var_ = g_imu_ng;
@@ -148,12 +310,11 @@ bool SuperLIO::kf_init(){
   options.num_iterations_ = g_kf_max_iterations;
   options.quit_eps_ = g_kf_quit_eps;
 
-  float imu_scale = g_gravity_norm / mean_acce.norm();
-  kf_->SetInitialConditions(options, mean_gyro, V3::Zero(), imu_scale, ref_gravity);
+  kf_->SetInitialConditions(options, mean_gyro, accel_bias, imu_scale, ref_gravity);
   auto state = kf_->GetSysState();
   state.R = SO3(rot);
   state.p = g_odom_robo.t_;        // By default, the robot frame is used as the reference origin.
-  state.timestamp = measures_.imu.back().secs;
+  state.timestamp = last_imu_time;
   kf_->SetX(state);
   sys_init_pose_ = kf_->GetSE3();
   return true;
@@ -455,6 +616,26 @@ void SuperLIO::Observe(){
     _lengths[i] = points_body_v3_[i].norm();
   }
 
+  std::vector<bool> floor_match;
+  if (floor_z_) {
+    const SE3 predicted = kf_->GetSE3();
+    const double expected_depth = predicted.t_.z() - *floor_z_;
+    const auto rotate_to_level = [&predicted](const V3& p) -> V3 { return predicted.R_ * p; };
+    const auto floor = fitFloor(*scan_undistort_full_, rotate_to_level,
+                                -expected_depth - kFloorMaxInnovation,
+                                -expected_depth + kFloorMaxInnovation, kFloorTrackRadiusSquared);
+    if (floor && std::abs(floor->depth - expected_depth) <= kFloorMaxInnovation) {
+      floor_match.resize(ptsize, false);
+      for (size_t idx = 0; idx < ptsize; ++idx) {
+        const V3 p = rotate_to_level(points_body_v3_[idx]);
+        const double radius_squared = p.head<2>().squaredNorm();
+        floor_match[idx] = radius_squared >= kFloorMinRadiusSquared &&
+                           radius_squared <= kFloorTrackRadiusSquared &&
+                           std::abs(floor->up.dot(p.cast<double>()) + floor->depth) <= kFloorInlierDistance;
+      }
+    }
+  }
+
   ivox_->reset_max_group();
   int iter_num = 0;
 
@@ -475,7 +656,13 @@ void SuperLIO::Observe(){
           V3& point_body = points_body_v3_[idx];
           V3 point_world = pose * point_body;
 
-          if(!need_converge){
+          if (!floor_match.empty() && floor_match[idx]) {
+            // Ground returns measure the launch plane directly. Keep the usual map match
+            // for all other returns and use the same ESKF update for both.
+            abcd_vec_[idx] = {0.0, 0.0, 1.0, -*floor_z_};
+            effect_mask_[idx] = true;
+            effect_knn_mask_[idx] = true;
+          } else if(!need_converge){
             top_K.reset();
             ivox_->getTopK(point_world, top_K);
             if(top_K.count < 4){
@@ -491,7 +678,11 @@ void SuperLIO::Observe(){
 
           auto& abcd = abcd_vec_[idx];
           scalar error;
-          effect_mask_[idx] = compute_error(abcd, point_world, _lengths[idx], error);
+          if (!floor_match.empty() && floor_match[idx]) {
+            error = point_world.z() - *floor_z_;
+          } else {
+            effect_mask_[idx] = compute_error(abcd, point_world, _lengths[idx], error);
+          }
           if(!effect_mask_[idx]) continue;
           
           {

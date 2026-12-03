@@ -98,6 +98,7 @@ namespace rog_map {
         void writeMapInfoToLog(std::ofstream &log_file);
 
         void updateProbMap(const PointCloud &cloud, const Pose &pose);
+        void updateProbMap(const PointCloud &cloud, const Pose &pose, const Vec3f &ray_origin);
 
     protected:
         rog_map::Config cfg_;
@@ -155,7 +156,7 @@ namespace rog_map {
 
         void missPointUpdate(const Vec3f &pos, const int &hash_id, const int &hit_num);
 
-        void raycastProcess(const PointCloud &input_cloud, const Vec3f &cur_odom);
+        void raycastProcess(const PointCloud &input_cloud, const Vec3f &ray_origin);
 
         void insertUpdateCandidate(const Vec3i &id_g, bool is_hit);
 

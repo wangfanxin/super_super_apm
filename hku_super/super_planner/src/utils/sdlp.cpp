@@ -528,5 +528,8 @@ double sdlp::linprog(const Eigen::Matrix<double, d, 1> &c, const Eigen::Matrix<d
 template double sdlp::linprog<1>(const Eigen::Matrix<double, 1, 1> &c, const Eigen::Matrix<double, -1, 1> &A,
                                  const Eigen::Matrix<double, -1, 1> &b, Eigen::Matrix<double, 1, 1> &x);
 
+template double sdlp::linprog<3>(const Eigen::Vector3d &c, const Eigen::MatrixX3d &A,
+                                 const Eigen::VectorXd &b, Eigen::Vector3d &x);
+
 template double sdlp::linprog<4>(const Eigen::Matrix<double, 4, 1> &c, const Eigen::Matrix<double, -1, 4> &A,
                                  const Eigen::Matrix<double, -1, 1> &b, Eigen::Matrix<double, 4, 1> &x);

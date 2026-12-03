@@ -1,0 +1,60 @@
+diff --git a/ArduCopter/mode_guided.cpp b/ArduCopter/mode_guided.cpp
+index 39ad36aa39..8af42ceb0c 100644
+--- a/ArduCopter/mode_guided.cpp
++++ b/ArduCopter/mode_guided.cpp
+@@ -11,6 +11,19 @@ static bool guided_is_terrain_alt;              // true if guided_pos_target_ned
+ static Vector3f guided_vel_target_ned_ms;       // velocity target (used by pos_vel_accel controller and vel_accel controller)
+ static Vector3f guided_accel_target_ned_mss;    // acceleration target (used by pos_vel_accel controller vel_accel controller and accel controller)
+ static uint32_t update_time_ms;                 // system time of last target update to pos_vel_accel, vel_accel or accel controller
++#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
++static Vector2f guided_pva_jerk_ne_msss;
++
++static float guided_pva_tilt_lead_s()
++{
++    static const float lead = []() {
++        const char *setting = getenv("SUPER_SITL_TILT_LEAD_S");
++        return setting ? constrain_float(strtof(setting, nullptr), 0.0f, 0.1f) : 0.0f;
++    }();
++    return lead;
++}
++#endif
++
+
+ struct {
+     uint32_t update_time_ms;
+@@ -627,6 +640,19 @@ bool ModeGuided::set_pos_vel_accel_NED_m(const Vector3p& pos_ned_m, const Vector
+     }
+ #endif
+
++
++#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
++    const uint32_t gap_ms = millis() - update_time_ms;
++    if (guided_mode != SubMode::PosVelAccel || gap_ms > 45U) {
++        guided_pva_jerk_ne_msss.zero();
++    } else if (gap_ms > 0U && guided_pva_tilt_lead_s() > 0.0f) {
++        const float dt = 0.001f * gap_ms;
++        Vector2f jerk = (accel_ned_mss.xy() - guided_accel_target_ned_mss.xy()) / dt;
++        jerk.limit_length(6.0f);
++        guided_pva_jerk_ne_msss += (jerk - guided_pva_jerk_ne_msss) * (dt / (dt + 0.025f));
++    }
++#endif
++
+     // check we are in position, velocity and acceleration control mode
+     if (guided_mode != SubMode::PosVelAccel) {
+         posvelaccel_control_start();
+@@ -963,7 +989,15 @@ void ModeGuided::posvelaccel_control_run()
+     pos_control->D_update_controller();
+
+     // call attitude controller with auto yaw
++#if CONFIG_HAL_BOARD == HAL_BOARD_SITL
++    Vector3f thrust = pos_control->get_thrust_vector();
++    if (tnow - update_time_ms <= 45U && thrust.xy().length_squared() < 16.0f) {
++        thrust.xy() += guided_pva_jerk_ne_msss * guided_pva_tilt_lead_s();
++    }
++    attitude_control->input_thrust_vector_heading(thrust, auto_yaw.get_heading());
++#else
+     attitude_control->input_thrust_vector_heading(pos_control->get_thrust_vector(), auto_yaw.get_heading());
++#endif
+ }
+
+ // angle_control_run - runs the guided angle controller

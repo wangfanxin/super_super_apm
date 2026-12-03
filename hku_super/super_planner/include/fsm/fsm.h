@@ -25,6 +25,7 @@
 #pragma once
 
 #include <queue>
+#include <atomic>
 #include <memory>
 #include <fstream>
 #include <fmt/color.h>
@@ -64,11 +65,11 @@ namespace fsm {
         bool started_{false}, plan_from_rest_{false};
 
         struct GoalInfo {
-            bool new_goal;
-            Vec3f goal_p;
+            bool new_goal{false};
+            Vec3f goal_p{0, 0, 0};
             Vec3f goal_v{0, 0, 0};
             Vec3f goal_a{0, 0, 0};
-            double goal_yaw;
+            double goal_yaw{NAN};
             Vec3f via_p{0, 0, 0};      ///< WHTF-VIA: mandatory waypoint (L), sent by plan-box with the goal
             bool has_via{false};
         } gi_;
@@ -94,7 +95,7 @@ namespace fsm {
         };
 
 
-        MACHINE_STATE machine_state_{INIT};
+        std::atomic<MACHINE_STATE> machine_state_{INIT};
 
 
     public:

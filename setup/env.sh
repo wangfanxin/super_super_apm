@@ -42,11 +42,18 @@ if [ -f "$DSH_ROOT/setup/runtime.env" ]; then
 fi
 
 # ---- ROS 2 ---------------------------------------------------------------------
-if [ -f /opt/ros/humble/setup.bash ] && [ -z "${ROS_DISTRO:-}" ]; then
-  set +u
-  # shellcheck disable=SC1091
-  . /opt/ros/humble/setup.bash
-  set -u
+if [ -z "${ROS_SETUP:-}" ]; then
+  for _ros in "${ROS_DISTRO:-}" humble jazzy; do
+    if [ -n "$_ros" ] && [ -f "/opt/ros/$_ros/setup.bash" ]; then
+      ROS_SETUP="/opt/ros/$_ros/setup.bash"
+      break
+    fi
+  done
+  unset _ros
+fi
+export ROS_SETUP
+if [ -n "${ROS_SETUP:-}" ] && [ -z "${ROS_DISTRO:-}" ]; then
+  case $- in *u*) set +u; . "$ROS_SETUP"; set -u ;; *) . "$ROS_SETUP" ;; esac
 fi
 
 export PYTHONPATH="$DSH_ROOT/bridge_nodes:$DSH_ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}"

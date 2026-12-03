@@ -29,6 +29,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(message_filters REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(PCL REQUIRED)
 find_package(tf2_ros REQUIRED)
@@ -51,6 +52,7 @@ set(ros_libs
         rclcpp
         std_msgs
         nav_msgs
+        message_filters
         geometry_msgs
         visualization_msgs
         pcl_conversions
@@ -89,6 +91,7 @@ ament_export_libraries(${PROJECT_NAME}
         ${third_party_libs}
 )
 ament_export_include_directories(${includes})
+ament_export_dependencies(message_filters)
 install(DIRECTORY include/
         DESTINATION include/
 )

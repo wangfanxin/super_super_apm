@@ -56,6 +56,7 @@ namespace traj_opt {
         /// WHTF-PERCEPTION-SLOW (2026-11-29): a plan whose guide crosses not-yet-observed space is optimised at a
         /// lower speed cap so the LiDAR gets time to see (and the next re-plan can route around) it.
         void SetMaxVel(const double v) { cfg_.max_vel = v; }
+        void SetFixedAltitude(bool enabled) { opt_vars.fixed_altitude = enabled; }
         double GetMaxVel() const { return cfg_.max_vel; }
     private:
         traj_opt::Config cfg_;
@@ -67,6 +68,7 @@ namespace traj_opt {
             double rho;
             int iter_num{0};
             int pos_constraint_type;
+            bool fixed_altitude{false};
             bool block_energy_cost;
             double smooth_eps;
             int integral_res;

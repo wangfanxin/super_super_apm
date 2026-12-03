@@ -1,7 +1,14 @@
 # ACCEPTANCE — 验收标准与判定政策
 
-一趟飞行是否"可评分、通过"只由 `scripts/accept.py` 的 15 行决定（默认 **v1**；`--criteria-v2` 是
-可选的提案语义）。本文件是所有行的定义、阈值、数据来源与判定政策。
+当前 `make fly` 由 `scripts/score_sitl.py` 检查有序到点、落地和真值净空。标准 2 m/s 仿真采用 0.225 m
+旋翼包络。评分同时给出 `linear_interpolation_lower_bound_m`，为相邻真值采样点连成的折线计算保守净空下界。
+下界大于零时，采样间的整条折线也有正净空。`scripts/plot_sitl.py` 用同一得分文件标注接触样本。以下 15 行适用于 `scripts/accept.py` 的
+历史报告，默认 **v1**，可用 `--criteria-v2` 生成对照。
+
+当前密柱图回归使用 SITL 原生模型时钟和局部位置驱动传感器仿真，并独立核对 DataFlash 的
+`SIM2` 记录。两份轨迹按同一地图和 0.225 m 半径算净空。点云和规划输入仍来自模拟传感器及 Super-LIO。
+
+标准水平航点以经过为准，`traj.log` 记录末点采用 `MISSION_FINAL_MODE pass` 还是 `settle`。两者都要求依序进入 0.50 m 真值球，交接 LAND 时仍在末点球内，降落全程净空合格。落地须由真值位置、飞控上锁和最终速度不超过 0.40 m/s 共同确认。`settle` 和未记录模式的历史任务另外要求交接 LAND 时速度不超过 0.40 m/s。
 
 用法：
 

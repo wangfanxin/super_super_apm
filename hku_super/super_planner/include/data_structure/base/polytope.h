@@ -104,7 +104,7 @@ namespace geometry_utils {
 
 
     static bool SimplifySFC(const Vec3f& head_p, const Vec3f& tail_p,
-                                 geometry_utils::PolytopeVec& sfcs) {
+                                 geometry_utils::PolytopeVec& sfcs, bool level = false) {
         vec_Vec3f path{head_p, tail_p};
         int start_id{-1}, end_id{-1};
         if (sfcs.size() > 2) {
@@ -132,7 +132,9 @@ namespace geometry_utils {
                 for (int i = 2; i < sfcs_new.size(); i++) {
                     Polytope cross_poly = check_cand.CrossWith(sfcs_new[i]);
                     Vec3f interior_pt;
-                    bool is_overlapped = geometry_utils::findInterior(cross_poly.GetPlanes(), interior_pt);
+                    bool is_overlapped = level
+                        ? findLevelInteriorDist(cross_poly.GetPlanes(), tail_p.z(), interior_pt) > 1e-8
+                        : findInterior(cross_poly.GetPlanes(), interior_pt);
                     if (is_overlapped) {
                         last_overlapped = sfcs_new[i];
                         if (last_overlapped.PointIsInside(path.back())) {

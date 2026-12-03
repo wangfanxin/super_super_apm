@@ -104,7 +104,8 @@ namespace super_planner {
 
         bool SearchPolytopeOnPath(const vec_Vec3f &path, PolytopeVec &sfcs,
                                   Vec3f & shifted_start_pt,
-                                  bool cut_first_poly = false);
+                                  bool cut_first_poly, bool allow_straight_corridor,
+                                  size_t *last_covered = nullptr, bool level = false);
 
         void getSeedBBox(const Vec3f &p1, const Vec3f &p2,
                          Vec3f &box_min, Vec3f &box_max);

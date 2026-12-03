@@ -74,7 +74,7 @@ while time.monotonic() - t0 < 12.0:
 print("PUBLISHED", k, flush=True)
 '''
 
-ROS_ENV = (". %s/setup/env.sh; set +u; . /opt/ros/humble/setup.bash; "
+ROS_ENV = (". %s/setup/env.sh; set +u; "
            ". \"$LIO_WS/install/setup.bash\" 2>/dev/null; "
            ". \"$WS_SUPER/install/setup.bash\" 2>/dev/null; " % R)
 

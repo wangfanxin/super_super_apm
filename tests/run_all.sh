@@ -4,6 +4,7 @@
 set -u
 R="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$R" || exit 1
+. "$R/setup/env.sh"
 ONLY_SYNTAX=0
 [ "${1:-}" = "--only-syntax" ] && ONLY_SYNTAX=1
 fail=0
@@ -39,6 +40,10 @@ step "unit tests"
 python3 scripts/archive/harness/test-stall-gate.py || note_fail "test-stall-gate.py"
 python3 scripts/check_thin_args.py || note_fail "check_thin_args.py"
 python3 tests/test_metrics.py || note_fail "test_metrics.py (S2 multi-scale / no-padding regression)"
+python3 tests/test_mission_pacer.py || note_fail "test_mission_pacer.py"
+python3 tests/test_validation_worlds.py || note_fail "test_validation_worlds.py"
+python3 tests/test_score_sitl.py || note_fail "test_score_sitl.py"
+python3 tests/test_segmented_raycast.py || note_fail "test_segmented_raycast.py"
 
 step "0-flight handover audit (per-leg pass-by; SKIP without runs)"
 if [ -d .runs/missionA-phase180b-01-01 ]; then
@@ -59,7 +64,7 @@ step "Phase 2 recording base: rosbag2 -> CSV derivation (synthetic, no flight)"
 # BUILD-DEPENDENT PROBE (deployability 2026-12-02): the bag check needs the built ROS workspaces and a
 # live DDS graph, so it cannot pass on a fresh clone before `setup/build.sh`.  Skip it with a loud note
 # instead of failing a gate that a new user runs first; it runs normally once the workspaces exist.
-if [ ! -f "$R/.build/ws_super/install/setup.bash" ] || [ ! -f "$R/.build/lio_ws/install/setup.bash" ]; then
+if [ ! -f "$WS_SUPER/install/setup.bash" ] || [ ! -f "$LIO_WS/install/setup.bash" ]; then
   echo "   SKIPPED: rosbag2 pipeline probe needs the built workspaces -- run bash setup/build.sh first, then re-run the gate"
 else
   if ! python3 tests/check_bag_pipeline.py; then
@@ -71,6 +76,7 @@ else
 fi
 python3 tests/check_timebase.py || note_fail "check_timebase.py (D4 truth time base: t_sim_us + manifest mapping)"
 python3 tests/check_nav_gates.py || note_fail "check_nav_gates.py (Phase 3: explicit extnav refusal table)"
+python3 tests/check_pva_wire.py || note_fail "check_pva_wire.py (PVA MAVLink and extnav packets)"
 python3 tests/check_traj_error.py || note_fail "check_traj_error.py (Phase 5 extras: APE/RPE + manifest completeness)"
 python3 tests/check_criteria_v2.py || note_fail "check_criteria_v2.py (P0 v2 switch is opt-in; default v1 unchanged)"
 # ON-DEMAND, NOT IN THE GATE: `tests/check_rviz_replay.sh` is a visualisation smoke test (bag playback +

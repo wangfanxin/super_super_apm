@@ -20,7 +20,6 @@ import argparse
 
 import numpy as np
 import yaml
-from scipy.ndimage import distance_transform_edt, label
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--world", default="sim/worlds/forest_hex12.yaml")
@@ -30,6 +29,8 @@ ap.add_argument("--steps", default="1,2,3,4", help="inflation_step values to eva
 ap.add_argument("--infl-res", type=float, default=0.10,
                 help="metres per inflation step (rog_map.inflation_resolution)")
 a = ap.parse_args()
+
+from scipy.ndimage import distance_transform_edt, label
 
 w = yaml.safe_load(open(a.world, encoding="utf-8"))
 pillars = w["pillars"]

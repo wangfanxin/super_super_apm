@@ -74,6 +74,9 @@
     lio.kf.kf_type: 0
     lio.kf.kf_max_iterations: 4
     lio.kf.kf_align_gravity: true
+    lio.kf.imu_init_duration_s: 3.0  # Parked SITL IMU interval in sensor time.
+    lio.kf.level_with_launch_floor: true  # The SITL launch floors are level.
+    lio.kf.track_level_floor: true  # Track the same level floor during flight in these SITL worlds.
     lio.kf.kf_quit_eps: 0.001
 
     lio.output.robot: false
@@ -83,10 +86,6 @@
     lio.output.planner: false
     lio.output.map: true
     lio.output.dense: true
-    lio.output.pub_step: 2   # round 88: Output() transforms the FULL scan every cycle and it is
-                             #   there that an empty cloud triggers PCL's 0/0 integer division
-                             #   (SIGFPE, core ../dsh_core.super_lio_node.*).  pub_step 2 halves the
-                             #   number of those calls.  pub_odom runs BEFORE this gate, so the
-                             #   FCU's odometry is unaffected; only /lio/cloud_world drops to 5 Hz.
-                             #   lio.output.dense is deliberately left true: ds_undistort_ is the
-                             #   0.2 m sensor voxel filter, coarser than SUPER's 0.05 m map.
+    # Feed each valid scan into ROG-Map. Output() already skips empty clouds.
+    # Keep dense points because the LIO downsample is coarser than the planner map.
+    lio.output.pub_step: 1

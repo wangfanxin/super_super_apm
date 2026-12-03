@@ -116,6 +116,7 @@ namespace rog_map {
             loader.LoadParam(name_space + "/ros_callback/enable", ros_callback_en, false);
             loader.LoadParam(name_space + "/ros_callback/cloud_topic", cloud_topic, string("/cloud_registered"));
             loader.LoadParam(name_space + "/ros_callback/odom_topic", odom_topic, string("/lidar_slam/odom"));
+            loader.LoadParam(name_space + "/ros_callback/ray_origin_odom_topic", ray_origin_odom_topic, string{});
             loader.LoadParam(name_space + "/ros_callback/odom_timeout", odom_timeout, 0.05);
 
 
@@ -156,6 +157,8 @@ namespace rog_map {
             loader.LoadParam(name_space + "/unk_inflation_step", unk_inflation_step, 1);
 
             loader.LoadParam(name_space + "/inflation_step", inflation_step, 1);
+            bool one_step_diagonals;
+            loader.LoadParam(name_space + "/one_step_diagonals", one_step_diagonals, true);
             loader.LoadParam(name_space + "/intensity_thresh", intensity_thresh, -1);
 
             vector<double> temp_map_size;
@@ -244,7 +247,7 @@ namespace rog_map {
             for (int dx = -inflation_step; dx <= inflation_step; dx++) {
                 for (int dy = -inflation_step; dy <= inflation_step; dy++) {
                     for (int dz = -inflation_step; dz <= inflation_step; dz++) {
-                        if (inflation_step == 1 ||
+                        if ((inflation_step == 1 && one_step_diagonals) ||
                             dx * dx + dy * dy + dz * dz <= inflation_step * inflation_step) {
                             inf_spherical_neighbor.emplace_back(dx, dy, dz);
                         }
@@ -330,7 +333,7 @@ namespace rog_map {
         string frame_id{};
         bool map_sliding_en{true};
         Vec3f fix_map_origin{};
-        string odom_topic{}, cloud_topic{};
+        string odom_topic{}, cloud_topic{}, ray_origin_odom_topic{};
         /* probability update */
         double raycast_range_min{}, raycast_range_max{};
         double sqr_raycast_range_min{}, sqr_raycast_range_max{};

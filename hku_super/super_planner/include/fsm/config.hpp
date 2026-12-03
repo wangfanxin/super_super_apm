@@ -44,6 +44,7 @@ namespace fsm {
         // Fsm Params
         bool click_goal_en{},visualization_en{};
         double replan_rate{}, resolution{};
+        double replan_forward_dt{};
         double click_height{};
 
         bool click_yaw_en{};
@@ -69,6 +70,7 @@ namespace fsm {
 
 
             loader.LoadParam("super_planner/handover_policy", handover_policy, string("defer"));
+            loader.LoadParam("super_planner/replan_forward_dt", replan_forward_dt, 0.3);
             loader.LoadParam("super_planner/yaw_dot_max", yaw_dot_max, 1.0, true);
             loader.LoadParam("super_planner/visualization_en", visualization_en, false, true);
             loader.LoadParam("rog_map/resolution", resolution, 0.1, true);

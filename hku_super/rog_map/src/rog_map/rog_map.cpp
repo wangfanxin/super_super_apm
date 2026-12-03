@@ -80,8 +80,9 @@ void ROGMap::init() {
 bool ROGMap::findNearestCellThat(const bool & is, const GridType& target_type,
     const Vec3f & start_pos, Vec3f& nearest_pt, const double & max_dis) const {
 
+    const Vec3f query_pos = start_pos;
     Vec3i start_id;
-    posToGlobalIndex(start_pos, start_id);
+    posToGlobalIndex(query_pos, start_id);
     nearest_pt.setConstant(NAN);
 
 
@@ -89,7 +90,7 @@ bool ROGMap::findNearestCellThat(const bool & is, const GridType& target_type,
         const Vec3i q_id =start_id + nei_id;
         Vec3f q_pos;
         globalIndexToPos(q_id, q_pos);
-        if((q_pos - start_pos).norm() > max_dis) {
+        if((q_pos - query_pos).norm() > max_dis) {
             return false;
         }
 
@@ -105,8 +106,9 @@ bool ROGMap::findNearestCellThat(const bool & is, const GridType& target_type,
 bool ROGMap::findNearestInfCellThat(const bool & is, const GridType& target_type,
     const Vec3f & start_pos, Vec3f& nearest_pt, const double & max_dis) const {
 
+    const Vec3f query_pos = start_pos;
     Vec3i start_id;
-    posToGlobalIndex(start_pos, start_id);
+    posToGlobalIndex(query_pos, start_id);
     nearest_pt.setConstant(NAN);
 
 
@@ -114,7 +116,7 @@ bool ROGMap::findNearestInfCellThat(const bool & is, const GridType& target_type
         const Vec3i q_id = start_id + nei_id;
         Vec3f q_pos;
         globalIndexToPos(q_id, q_pos);
-        if((q_pos - start_pos).norm() > max_dis) {
+        if((q_pos - query_pos).norm() > max_dis) {
             return false;
         }
 
@@ -124,7 +126,7 @@ bool ROGMap::findNearestInfCellThat(const bool & is, const GridType& target_type
         }
     }
     fmt::print(fg(fmt::color::yellow), " -- [ROGMap] findNearestInfCellThat failed to find all {} neighbors at start_pos: {}, target_type: {}, is: {}\n",
-               cfg_.spherical_neighbor.size(), start_pos.transpose(), target_type, is);
+               cfg_.spherical_neighbor.size(), query_pos.transpose(), target_type, is);
     return false;
 }
 

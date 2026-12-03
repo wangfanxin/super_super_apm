@@ -3,25 +3,26 @@
 #  setup/build.sh -- create the two colcon workspaces inside .build/ and build them.
 #
 #  What it does (idempotent):
-#    1. .build/ws_super/src/{super_planner,rog_map,mission_planner,mars_quadrotor_msgs}
+#    1. .build/ws_super/src/{super_planner,rog_map,mars_quadrotor_msgs}
 #         -> symlinks into hku_super/...              (the planner we integrate)
-#    2. .build/upstream/SUPER -> hku_super           (the layout scripts/install_config_hex.sh expects)
-#    3. .build/lio_ws/src/{super_lio,basic,livox_ros_driver2,quadrotor_msgs}
+#    2. .build/lio_ws/src/{super_lio,basic,livox_ros_driver2,quadrotor_msgs}
 #         -> symlinks into slam/... + fcu_interface/msgs/quadrotor_msgs
-#    4. colcon build (Release) in both workspaces
+#    3. colcon build (Release) in both workspaces
 #
 #  ArduPilot SITL is NOT built here -- it is a 1.5 GB checkout.  Run setup/fetch_ardupilot.sh first
 #  (or point ARDUPILOT_ROOT at an existing checkout); this script only reports whether it is present.
 #
 #    bash setup/build.sh [--no-lio]
 # =============================================================================
-set -u
+set -eo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 . "$HERE/env.sh"
 set +u
-[ -f /opt/ros/humble/setup.bash ] && . /opt/ros/humble/setup.bash
-set -u
+if [ -z "${ROS_DISTRO:-}" ]; then
+  echo 'Source ROS 2 Humble or Jazzy before building.' >&2
+  exit 2
+fi
 
 BUILD_LIO=1
 [ "${1:-}" = "--no-lio" ] && BUILD_LIO=0
@@ -32,9 +33,8 @@ echo
 
 # ---- 1/2. super workspace -------------------------------------------------------
 echo "== linking the planner into $WS_SUPER"
-mkdir -p "$WS_SUPER/src" "$DSH_ROOT/.build/upstream"
-ln -sfn "$SUPER_PLANNER_ROOT" "$DSH_ROOT/.build/upstream/SUPER"
-for p in super_planner rog_map mission_planner mars_uav_sim/mars_quadrotor_msgs; do
+mkdir -p "$WS_SUPER/src"
+for p in super_planner rog_map mars_uav_sim/mars_quadrotor_msgs; do
   ln -sfn "$SUPER_PLANNER_ROOT/$p" "$WS_SUPER/src/$(basename "$p")"
 done
 ls -l "$WS_SUPER/src" | sed 's/^/   /'
@@ -46,7 +46,7 @@ echo "== colcon build (super_planner)"
 # mars_quadrotor_msgs".  Phase 1 builds the dependencies, phase 2 (with their install/ sourced) builds
 # the planner.  The ordered build is what a human does by hand the second time.
 set +u
-( cd "$WS_SUPER" && colcon build --packages-select mars_quadrotor_msgs rog_map mission_planner \
+( cd "$WS_SUPER" && colcon build --packages-select mars_quadrotor_msgs rog_map \
       --cmake-args -DCMAKE_BUILD_TYPE=Release ) 2>&1 | tail -4
 # shellcheck disable=SC1091
 . "$WS_SUPER/install/setup.bash"
@@ -68,13 +68,16 @@ if [ "$BUILD_LIO" -eq 1 ]; then
   for p in super_lio basic; do
     ln -sfn "$SLAM_ROOT/$p" "$LIO_WS/src/$p"
   done
+  cp "$SLAM_ROOT/livox_ros_driver2/package_ROS2.xml" "$SLAM_ROOT/livox_ros_driver2/package.xml"
   ln -sfn "$SLAM_ROOT/livox_ros_driver2" "$LIO_WS/src/livox_ros_driver2"
   ln -sfn "$ARDUPILOT_DIR/msgs/quadrotor_msgs" "$LIO_WS/src/quadrotor_msgs"
   ls -l "$LIO_WS/src" | sed 's/^/   /'
 
   echo "== colcon build (lio: super_lio + livox driver + msgs)"
   set +u
-  ( cd "$LIO_WS" && colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release -DDISTRO_ROS=humble -DROS_EDITION=ROS2 ) 2>&1 | tail -8
+  ( cd "$LIO_WS" && colcon build --packages-select basic livox_ros_driver2 quadrotor_msgs super_lio \
+      --cmake-args -DCMAKE_BUILD_TYPE=Release -DDISTRO_ROS="$ROS_DISTRO" -DROS_EDITION=ROS2 \
+      -DLIVOX_MESSAGES_ONLY=ON ) 2>&1 | tail -12
   set -u
 fi
 
@@ -83,15 +86,9 @@ echo "== ArduPilot SITL"
 if [ -x "$ARDUPILOT_ROOT/build/sitl/bin/arducopter" ]; then
   echo "   found: $ARDUPILOT_ROOT/build/sitl/bin/arducopter"
   if [ -x "$ARDUPILOT_ROOT/build/sitl/bin/arducopter.tap-patched" ]; then
-    echo "   patched (legacy-tap) binary also present: arducopter.tap-patched"
+    echo "   native-state SITL also present: arducopter.tap-patched"
   fi
-  # PHASE 1b (2026-11-25): the DEFAULT binary is the UNPATCHED SITL -- truth comes from MAVLink SIM_STATE via
-  # sim/src/sim_state_recv.py.  The old tap path is archived:
-  #   apply:  cd "$ARDUPILOT_ROOT" && patch -p1 < "$DSH_ROOT/sim/legacy/apm-0001-sitl-truth-tap.patch"
-  #           ./waf copter && cp build/sitl/bin/arducopter build/sitl/bin/arducopter.tap-patched
-  #   revert: cd "$ARDUPILOT_ROOT" && patch -R -p1 < "$DSH_ROOT/sim/legacy/apm-0001-sitl-truth-tap.patch"
-  #           ./waf configure --board sitl && ./waf copter
-  echo "   truth source: SIM_STATE (unpatched SITL).  Tap patch archived in sim/legacy/ (see its README)."
+  echo "   make fly builds the native-state SITL automatically when needed."
 else
   echo "   NOT built.  Run:  bash setup/fetch_ardupilot.sh      (1.5 GB clone + build)"
   echo "   or:               ARDUPILOT_ROOT=/existing/ardupilot bash setup/run_hex.sh <tag>"

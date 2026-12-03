@@ -20,6 +20,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -66,6 +67,7 @@ def main():
             "WS_SUPER", "LIO_WS", "ARDUPILOT_ROOT", "LIO_LOGS", "CALIB_FILE", "MID360_PATTERN",
             "PLANNER", "SUPER_CONFIG", "WORLD_NAME", "LAPS", "Z_M", "BRIDGE_FIELDS",
             "NAV_LEAD_S", "NAV_GATE_MPS", "NAV_SKIP_MAX", "LIDAR_POINTS", "GEOFENCE_M",
+            "TRUTH_SRC", "TAP_FANOUT_DECIMATE", "SUPER_SITL_TILT_LEAD_S",
             "PASS_BY_M", "PASS_BY_LONG_M", "PRE_GOAL_M", "ARRIVE_M", "FINAL_ARRIVE_M",
             "ADVANCE_LOOKAHEAD_S", "ADVANCE_MARGIN_M", "DISPATCH_LOOKAHEAD",
             "GOAL_SWITCH_YAW_GATE_DEG", "GOAL_SWITCH_YAW_GATE_HOLD_S",
@@ -76,6 +78,7 @@ def main():
 
     # the planner binary actually run (the built fsm_node), and every loader copy of the config
     fsm = os.path.join(env.get("WS_SUPER") or "", "install/super_planner/lib/super_planner/fsm_node")
+    lio = os.path.join(env.get("LIO_WS") or "", "install/super_lio/lib/super_lio/super_lio_node")
     loader_cfg = []
     for base in (env.get("SUPER_PLANNER_ROOT") or "", env.get("WS_SUPER") or ""):
         if not base:
@@ -86,6 +89,11 @@ def main():
     if cfg_src and not os.path.isabs(cfg_src) and env.get("SUPER_PLANNER_ROOT"):
         cand = os.path.join(env["SUPER_PLANNER_ROOT"], "config", cfg_src)
         cfg_src = cand if os.path.isfile(cand) else cfg_src
+    output_dir = os.path.dirname(os.path.abspath(args.out))
+    os.makedirs(output_dir, exist_ok=True)
+    cfg_record = os.path.join(output_dir, "planner_used.yaml")
+    if cfg_src and os.path.isfile(cfg_src) and not os.path.exists(cfg_record):
+        shutil.copyfile(cfg_src, cfg_record)
 
     ap_rev = None
     ap_root = env.get("ARDUPILOT_ROOT") or ""
@@ -101,8 +109,9 @@ def main():
         "repo": {"path": root, **git_rev(root)},
         "paths": {k: v for k, v in env.items()},
         "planner": {"fsm_node": fsm, "fsm_node_sha256": sha256(fsm),
-                    "config_src": cfg_src, "config_sha256": sha256(cfg_src),
+                    "config_src": cfg_src, "config_sha256": sha256(cfg_record),
                     "config_loader_copies": loader_cfg},
+        "lio": {"node": lio, "sha256": sha256(lio)},
         "world": {"path": args.world, "sha256": sha256(args.world)},
         "calib": {"path": args.calib, "sha256": sha256(args.calib)},
         "parms": [{"path": (p or "").strip().strip(","), "sha256": sha256((p or "").strip().strip(","))}
@@ -112,7 +121,6 @@ def main():
         "extra": [{"path": p, "sha256": sha256(p)} for p in args.extra if p],
         "python": sys.version.split()[0],
     }
-    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=1)
     missing = [k for k in ("sha256",) if False]

@@ -52,7 +52,7 @@ namespace fsm {
         rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr speed_cap_sub_;
 
         rclcpp::TimerBase::SharedPtr execution_timer_, replan_timer_, cmd_timer_;
-        rclcpp::CallbackGroup::SharedPtr exec_cbk_group_, replan_cbk_group_, cmd_cbk_group_, goal_cbk_group_;
+        rclcpp::CallbackGroup::SharedPtr exec_cbk_group_, cmd_cbk_group_;
 
         mars_quadrotor_msgs::msg::PositionCommand pid_cmd_;
         rog_map::ROGMapROS::Ptr map_ptr_;
@@ -331,11 +331,12 @@ namespace fsm {
             path_pub_ = nh_->create_publisher<nav_msgs::msg::Path>("fsm/path", qos);
 
             int cmd_cnt = 0;
+            // Goal arrival, replanning and acknowledgment share one serialized FSM.
+            exec_cbk_group_ = nh_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
 
             if (cfg_.click_goal_en) {
-                goal_cbk_group_ = nh_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
                 rclcpp::SubscriptionOptions so;
-                so.callback_group = goal_cbk_group_;
+                so.callback_group = exec_cbk_group_;
                 goal_sub_ = nh_->create_subscription<geometry_msgs::msg::PoseStamped>(
                         cfg_.click_goal_topic,
                         qos,
@@ -351,7 +352,7 @@ namespace fsm {
                 /// planner by super_planner/goal_pva_en (super_planner::Config). (patch_goal_pva.py).  A separate topic so the RViz/click path
                 /// stays untouched; when it is on, this is the input a mission driver uses.
                 rclcpp::SubscriptionOptions so_pva;
-                so_pva.callback_group = goal_cbk_group_;
+                so_pva.callback_group = exec_cbk_group_;
                 goal_pva_sub_ = nh_->create_subscription<mars_quadrotor_msgs::msg::PositionCommand>(
                         cfg_.click_goal_topic + "_pva",
                         qos,
@@ -368,7 +369,6 @@ namespace fsm {
             }
 
             if (cfg_.timer_en) {
-                exec_cbk_group_ = nh_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
                 execution_timer_ = nh_->create_wall_timer(
                         std::chrono::milliseconds(10),
                         std::bind(&FsmRos2::mainFsmTimerCallback, this),
@@ -382,7 +382,6 @@ namespace fsm {
                         cmd_cbk_group_
                 );
                 const int replan_ratems = static_cast<int>(1.0 / cfg_.replan_rate * 1000);
-                replan_cbk_group_ = nh_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
                 replan_timer_ = nh_->create_wall_timer(
                         std::chrono::milliseconds(replan_ratems),
                         std::bind(&FsmRos2::replanTimerCallback, this),
@@ -442,19 +441,6 @@ namespace fsm {
             /// which is what lets the thin layer time-scale the reference along the SAME path.
             publishPolyTraj();
             cmd_pub_->publish(pid_cmd_);
-            // 只有真的在 FOLLOW_TRAJ 时才让 traj_finish 改状态：GENERATE_TRAJ 期间发的是**旧轨迹的
-            // 终点**，若也让它在两只状态之间跳，FSM 会被 100 Hz 的发布器踢来踢去。
-            if (traj_finish_ && machine_state_ == FOLLOW_TRAJ) {
-                cout << GREEN << " -- [Fsm] Traj finish." << RESET << endl;
-                // ARRIVED-THRESHOLD: this is the 100 Hz publisher callback, i.e. the path the sortie
-                // logs actually show ("[PubCmdCallback] change state from [FOLLOW_TRAJ] to
-                // [GENERATE_TRAJ]").  Same number as the other two arrival checks.
-                if (closeToGoal(0.25)) {
-                    ChangeState("PubCmdCallback", WAIT_GOAL);
-                } else {
-                    ChangeState("PubCmdCallback", GENERATE_TRAJ);
-                }
-            }
         }
 
         void replanTimerCallback() {
@@ -463,6 +449,14 @@ namespace fsm {
 
         void mainFsmTimerCallback() {
             callMainFsmOnce();
+            if (machine_state_ == FOLLOW_TRAJ) {
+                double start_time;
+                bool finished;
+                planner_ptr_->getOneHeartbeatTime(start_time, finished);
+                if (finished && (gi_.new_goal || !planner_ptr_->hasCommittedGoalPassage())) {
+                    ChangeState("MainFsmCallback", closeToGoal(0.25) ? WAIT_GOAL : GENERATE_TRAJ);
+                }
+            }
         }
 
     };

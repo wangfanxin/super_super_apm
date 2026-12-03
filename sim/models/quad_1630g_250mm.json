@@ -1,0 +1,30 @@
+{
+  "_comment": "1.63 kg / 250 mm X-frame SITL. Same effective propeller area and reference thrust-to-weight ratio as the 1 kg model. Hover current scales with mass^(3/2), and inertia scales with mass under the same geometric mass distribution.",
+  "mass": 1.63,
+  "diagonal_size": 0.25,
+  "refSpd": 15.08,
+  "refAngle": 45.0,
+  "refVoltage": 12.09,
+  "refCurrent": 12.486268,
+  "refAlt": 593.0,
+  "refTempC": 25.0,
+  "refBatRes": 0.02,
+  "maxVoltage": 12.6,
+  "battCapacityAh": 0.0,
+  "hoverThrOut": 0.39,
+  "propExpo": 0.65,
+  "refRotRate": 120.0,
+  "pwmMin": 1000.0,
+  "pwmMax": 2000.0,
+  "spin_min": 0.15,
+  "spin_max": 0.95,
+  "slew_max": 150.0,
+  "disc_area": 0.126,
+  "mdrag_coef": 0.2,
+  "moment_inertia": [
+    0.00978,
+    0.00978,
+    0.01793
+  ],
+  "num_motors": 4
+}

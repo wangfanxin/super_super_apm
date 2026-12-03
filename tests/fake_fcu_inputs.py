@@ -64,7 +64,7 @@ def main() -> int:
         return math.cos(yaw / 2.0), math.sin(yaw / 2.0)
 
     t0 = time.monotonic()
-    next_lio = next_truth = next_cmd = 0.0
+    next_lio = next_truth = next_cmd = t0
     triggered = False
     while time.monotonic() - t0 < args.seconds:
         now = time.monotonic()
@@ -80,7 +80,8 @@ def main() -> int:
             m.child_frame_id = "base_link"
             m.pose.pose.position.x, m.pose.pose.position.y, m.pose.pose.position.z = x, y, 2.0
             m.pose.pose.orientation.w, m.pose.pose.orientation.z = qw, qz
-            m.twist.twist.linear.x, m.twist.twist.linear.y = vx, vy
+            m.twist.twist.linear.x = vx * math.cos(yaw) + vy * math.sin(yaw)
+            m.twist.twist.linear.y = -vx * math.sin(yaw) + vy * math.cos(yaw)
             pub_lio.publish(m)
         if now >= next_truth:
             next_truth += 1.0 / args.rate_truth

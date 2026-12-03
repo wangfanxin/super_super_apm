@@ -1,46 +1,16 @@
 #!/usr/bin/env python3
-"""The BRIDGE's ROS-facing half: it consumes the PLAN box's command stream and drives MAVLink 84.
+"""Relay planner commands and stamped LIO state to ArduPilot over MAVLink.
 
-THE ARROW THIS FILE IS.  `_stage/refactor-bridge-plan.md` section 5, change 2: until F1 the thing that
-streamed message 84 was the FSM (`fsm/mission_fsm.py::pump`, 50 Hz, from a `nav_msgs/Path` it had walked
-itself).  F1 moves that to the transport, and the input is not a Path but the plan box's own command
-stream: `/plan/cmd`, `quadrotor_msgs/msg/PositionCommand`, in L.  Nothing about the WIRE changes -- the
-wire rate stays 50 Hz, because 50 Hz is what every mission-A sortie flew and `ARCHITECTURE.md:251-258`
-explains that 50 is the firmware's own ceiling -- but the PUBLISHER may run faster, and the plan box's
-does (100 Hz, its own timer).
-
-WHY A RELAY AND NOT A SUBSCRIPTION THAT WRITES ON ARRIVAL.  Two independent numbers, deliberately:
-
-  * the PUBLISHER owns its content rate (ego's `traj_server` is a 10 ms timer; `rectangle_source.py`'s
-    stream is a 10 ms timer too);
-  * the WIRE owns its rate, and it is 50 Hz.
-
-A subscriber that wrote a setpoint per message would put the wire rate under the plan box's control -- so
-a plan box that decided to publish at 400 Hz would quadruple the FCU's setpoint load, and one that
-published at 4 Hz (which is exactly what the S3 shadow stream did, `_stage/refactor-S3-frames-and-discrepancies.txt`
-section 1.3) would starve the position loop.  `tick()` therefore sends at most ONE setpoint per due tick,
-taken from the NEWEST sample, and the achieved rate is counted here.
-
-WHAT IT ALSO OWNS: the liveness of the stream it is carrying.  "The plan box has stopped talking" and "the
-plan box says COMPLETED" are two different facts, and until F1 they were the SAME fact to the consumer
-(`_await_next_leg` returned "no more legs" on a timeout, `legs()` returned `None` -- not an error -- and
-the mission landed; `_stage/refactor-bridge-plan.md` section 2(e)).  The relay counts the samples, and
-`stalled_reason()` turns silence into a NAMED abort the mission can act on.  It is **not** the supervisor:
-the authority to abort is not the transport's (section 8 item 4), so this file reports and the mission
-decides.
-
-usage: imported by `fsm/mission_fsm.py` (F1: in the mission's process, one MAVLink link, one writer) and by
-       `bridge/bridge_node.py`'s own main() (F2: its own process, its own endpoint)
+The planner owns the reference trajectory. This bridge validates and forwards its
+latest sample at the wire rate. The supervisor retains flight-mode authority.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import os
 import sys
-
-# the explicit external-nav refusal table (module-level so it is unit-testable without ROS/MAVLink)
-from mavlink import nav_gates
 import time
 
 import numpy as np
@@ -53,8 +23,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from pymavlink import mavutil
 
-from planner.cmd_stream import (CmdSample, FRAME_L, TRAJECTORY_STATUS_COMPLETED,
-                                TRAJECTORY_STATUS_EMPTY, TRAJECTORY_STATUS_READY)
+from common import frames
+from mavlink import nav_gates
+from planner.cmd_stream import (CmdSample, FRAME_L, TRAJECTROY_STATUS_ABORT,
+                                TRAJECTORY_STATUS_COMPLETED)
 
 #: The frame names the relay accepts on `header.frame_id`.  `lio_world` is ours; `world` is ego's name for
 #: its own planning world, which is the same frame under a different name (the adopted interface, section
@@ -63,17 +35,17 @@ from planner.cmd_stream import (CmdSample, FRAME_L, TRAJECTORY_STATUS_COMPLETED,
 DEFAULT_FRAME_IDS = (FRAME_L, "world")
 
 
-class CmdRelay:
-    """Consumes `/plan/cmd` (L) and puts the newest sample on MAVLink 84 at `rate_hz`.
+def stamp_us(stamp):
+    if stamp is None:
+        return 0
+    return int(stamp.sec) * 1_000_000 + int(stamp.nanosec) // 1_000
 
-    The relay does not own a clock of its own: `tick(now)` is called from the mission's 50 Hz loop, so the
-    wire is driven by the process that already runs at that rate, and the F2 split (a bridge process with
-    its own loop) reuses the same object unchanged.
-    """
+
+class CmdRelay:
+    """Send the newest valid planner command at the requested MAVLink rate."""
 
     def __init__(self, bridge, calib, rate_hz=50.0, frame_ids=DEFAULT_FRAME_IDS, fields="pos",
-                 yaw_rad=None, log=None, silence_abort_s=3.0, topic="/plan/cmd",
-                 ff_vel_max=0.0, ff_acc_max=0.0, ff_acc_slew=0.0, ff_acc_zero_z=False):
+                 yaw_rad=None, log=None, silence_abort_s=3.0, topic="/plan/cmd"):
         self.bridge = bridge
         self.calib = calib
         self.rate_hz = float(rate_hz)
@@ -84,69 +56,18 @@ class CmdRelay:
         self.log = log or (lambda s: None)
         self.topic = topic
         self.silence_abort_s = float(silence_abort_s)
-        #: feed-forward clamps (0 = off).  See the `--ff-*` argument block for why they exist.
-        self.ff_vel_max = float(ff_vel_max)
-        self.ff_acc_max = float(ff_acc_max)
-        self.ff_acc_slew = float(ff_acc_slew)
-        self.ff_acc_zero_z = bool(ff_acc_zero_z)
-        self._last_v = None
-        self._last_a = None
-        # F1 (2026-12-01): the wire must carry the thin layer's own command sequence.  The relay used to
-        # send whatever sample was newest when its own 100 Hz tick fired, so a phase mismatch between the
-        # 100 Hz publisher and the tick RE-SENT a sample on one tick and SKIPPED one on the next.  A skip
-        # doubles the position step and the velocity step (measured 14-16 m/s^2 at the wire while the
-        # published /plan/cmd stream is smooth at <=6.3).  BRIDGE_INTERP=1 interpolates between the last
-        # two received samples at the tick time instead, so every sample is carried once, smoothly.
-        import os as _os
-        self.interp = (_os.environ.get("BRIDGE_INTERP", "0") == "1")
-        self._prev = None
-        self._prev_wall = None
-        self.vstep = (_os.environ.get("BRIDGE_VSTEP", "0") == "1")
-        # ---- ADAPTIVE REFERENCE GOVERNOR (owner 2026-12-01: "one method for many speeds") ----------------
-        # The similarity-scaled experiments showed the limiting factor is the closed-loop bandwidth: raising
-        # the plan speed raises the (cmd - FCU) tracking error everywhere, and the tracking tail then breaks
-        # the mission criteria.  This governor closes that loop on the WIRE: it measures the tracking error
-        # (FCU EKF position vs the command it is being given), and when the error exceeds `E_HI` it throttles
-        # the *progress* of the forwarded reference (blend the sample toward the last sent one) until the
-        # error falls back under `E_LO`.  ONE error budget, no per-speed tuning: the same rule slows the
-        # reference on any map/any speed that the plant cannot follow.
-        # ---- COMMAND LEAD COMPENSATION (option C', owner "one method") ---------------------------------
-        # The measured closed-loop lag is ~0.4 s (ArduPilot velocity loop time constant; FLIGHT-ANALYSIS
-        # section 38.2).  The mission criteria compare truth with the PLAN, so that lag shows up directly as
-        # `deep(v) = tau * v`.  Instead of raising the loop gains (they are already at the stability limit:
-        # 5.8/3.6 was rejected), advance the command along its own velocity by `lead_s * v`: one TIME constant,
-        # the same for every speed, so the correction grows automatically with v and needs no per-speed tuning.
-        self.lead_s = float(_os.environ.get("BRIDGE_LEAD_S", "0.0"))
-        self.gov = (_os.environ.get("BRIDGE_GOV", "0") == "1")
-        self.gov_e_hi = float(_os.environ.get("BRIDGE_GOV_E_HI", "0.25"))
-        self.gov_e_lo = float(_os.environ.get("BRIDGE_GOV_E_LO", "0.12"))
-        self.gov_s_min = float(_os.environ.get("BRIDGE_GOV_S_MIN", "0.25"))
-        self.gov_tau_dn = float(_os.environ.get("BRIDGE_GOV_TAU_DN", "0.6"))
-        self.gov_tau_up = float(_os.environ.get("BRIDGE_GOV_TAU_UP", "2.0"))
-        self._gov_s = 1.0
-        self.gov_err = 0.0
-        self.n_gov_slow = 0
-        self.n_lead = 0
-        #: the trajectory the slew reference belongs to (see the per-axis clamp in `tick`)
-        self._last_a_tid = None
-        self.n_clamped_v = 0
-        self.n_clamped_a = 0
-        self.n_slewed_a = 0
-        #: how many times the slew reference was reset because a NEW trajectory arrived (see tick)
-        self.n_slew_reset = 0
         # ---- state
         self.enabled = False
         self.enabled_wall = None
         self.newest = None                  # the newest CmdSample received
         self.newest_wall = None
+        self.newest_source_us = 0
         self.n_rx = 0
         self.n_sent = 0
         self.n_refused = 0
         self.refused_why = ""
-        self.last_sent = None               # the sample the wire last carried
-        self.last_sent_w = None             # ... and where that was in W (what the FCU was told)
-        self.last_sent_wall = None
         self.last_flag = None
+        self.last_tx_us = 0
         self.ids_seen = []
         self.next_t = None
         self._rate_t0 = None
@@ -188,9 +109,13 @@ class CmdRelay:
         v = np.array([m.velocity.x, m.velocity.y, m.velocity.z], dtype=float)
         a = np.array([m.acceleration.x, m.acceleration.y, m.acceleration.z], dtype=float)
         s = CmdSample(p, v, a, m.yaw, m.yaw_dot, m.trajectory_id, m.trajectory_flag, frame)
-        if self.newest is not None:
-            self._prev, self._prev_wall = self.newest, self.newest_wall
+        if not (np.all(np.isfinite(s.p)) and math.isfinite(s.yaw)
+                and (self.fields == "pos" or np.all(np.isfinite(s.v)))
+                and (self.fields != "posvelacc" or np.all(np.isfinite(s.a)))):
+            self.n_refused += 1
+            return
         self.newest = s
+        self.newest_source_us = stamp_us(m.header.stamp)
         self.newest_wall = time.monotonic()
         self.n_rx += 1
         if self._rx_t0 is None:
@@ -238,7 +163,8 @@ class CmdRelay:
     # ---- the wire ---------------------------------------------------------------------------------
     def tick(self, now):
         """One wire tick.  Returns None when nothing was sent, else the (p_f, yaw, sample) that went out."""
-        if not self.enabled or self.newest is None:
+        if (not self.enabled or self.newest is None or self.aborted
+                or (self.silence_abort_s > 0.0 and self.age_s(now) >= self.silence_abort_s)):
             return None
         if self.next_t is None:
             self.next_t = now
@@ -248,122 +174,9 @@ class CmdRelay:
         if self.next_t < now:                    # a long stall must not build a backlog of setpoints
             self.next_t = now + self.period
         s = self.newest
-        if self.interp and self._prev is not None and self.newest_wall > self._prev_wall:
-            import numpy as _np
-            _al = float((now - self._prev_wall) / (self.newest_wall - self._prev_wall))
-            _al = min(1.0, max(0.0, _al))
-            _p = (1.0 - _al) * _np.asarray(self._prev.p, float) + _al * _np.asarray(s.p, float)
-            _v = (1.0 - _al) * _np.asarray(self._prev.v, float) + _al * _np.asarray(s.v, float)
-            from planner.cmd_stream import CmdSample as _CS
-            s = _CS(_p, _v, _np.asarray(s.a, float), s.yaw, s.yaw_dot, s.trajectory_id, s.trajectory_flag, s.frame_id)
         yaw = s.yaw if self.yaw_rad is None else float(self.yaw_rad)
-        # ---- the feed-forward clamps: velocity magnitude, acceleration magnitude, acceleration slew ----
-        # A replan replaces the polynomial, so two consecutive 20 ms samples can be from different
-        # trajectories and the acceleration can step by several m/s^2.  ArduPilot adds this number to its
-        # velocity target UNSHAPED, so a step becomes a command step.  The clamp makes the forwarded
-        # feed-forward continuous; the POSITION is untouched, so the trajectory the aircraft is asked to
-        # fly is unchanged -- only the slope it is handed alongside it.
-        if self.fields != "pos" and (self.ff_vel_max > 0 or self.ff_acc_max > 0 or self.ff_acc_slew > 0):
-            import numpy as _np
-            v = _np.array(s.v, dtype=float)
-            a = _np.array(s.a, dtype=float)
-            if self.ff_acc_zero_z:
-                a[2] = 0.0
-            if self.ff_vel_max > 0:
-                nv = float(_np.linalg.norm(v))
-                if nv > self.ff_vel_max:
-                    v = v * (self.ff_vel_max / nv)
-                    self.n_clamped_v += 1
-            if self.ff_acc_max > 0:
-                na = float(_np.linalg.norm(a))
-                if na > self.ff_acc_max:
-                    a = a * (self.ff_acc_max / na)
-                    self.n_clamped_a += 1
-            if self.ff_acc_slew > 0:
-                # ★★ PER AXIS, AND FROM THE RIGHT INSTANT (2026-11-07 audit, finding 5) ★★
-                #   THE UNITS ARE PER AXIS.  `--ff-acc-slew` is a bound on |da_x|, |da_y|, |da_z| each
-                #   (it comes from `traj_opt.boundary.max_jerk`, which MINCO applies per axis).  The first
-                #   version compared the NORM of the step against `slew * period`, which makes the
-                #   effective per-axis limit sqrt(3) times tighter -- and MEASURED on kn3-01-01 it bound on
-                #   53 % of all samples (`sa=3138` of 5924) while `cv`/`ca` bound on 3 %/4 %.  A feed-
-                #   forward that is systematically delayed by a clamp is a phase lag in the loop, which is
-                #   the one thing this signal exists to remove.
-                #   THE INTERVAL IS THE REAL ONE.  `self.period` is 1/--wire-hz (20 ms), but the achieved
-                #   interval is what the aircraft experiences; using the nominal one under-reports the step
-                #   whenever the tick runs late (47 Hz -> 21.3 ms, 6 % of the allowance).
-                #   AND A NEW TRAJECTORY RESETS THE REFERENCE.  Across a replan the previous value belongs
-                #   to the OLD polynomial; holding it means the clamp drags the old direction into the new
-                #   plan for ~0.4 s at a reversal, which is precisely where the corner is.
-                tid = int(getattr(s, "trajectory_id", 0) or 0)
-                if tid != self._last_a_tid:
-                    self._last_a_tid = tid
-                    self._last_a = None
-                    self.n_slew_reset += 1
-                if self._last_a is not None:
-                    prev_wall = getattr(self, "last_sent_wall", None)
-                    dt = self.period if prev_wall is None else float(now - prev_wall)
-                    # a stalled tick must not license an arbitrarily large step; a jittery one must not
-                    # make the bound meaningless either
-                    dt = min(max(dt, 0.25 * self.period), 0.5)
-                    step = self.ff_acc_slew * dt
-                    d = a - self._last_a
-                    dd = _np.clip(d, -step, step)
-                    if _np.any(dd != d):
-                        a = self._last_a + dd
-                        self.n_slewed_a += 1
-            self._last_a = a
-            self._last_v = v
-            from planner.cmd_stream import CmdSample as _CmdSample
-            s = _CmdSample(_np.asarray(s.p, dtype=float), v, a, s.yaw, s.yaw_dot,
-                           s.trajectory_id, s.trajectory_flag, s.frame_id)
-        if self.vstep and self.ff_acc_max > 0 and self.last_sent is not None:
-            import numpy as _np
-            _dt = self.period if getattr(self, "last_sent_wall", None) is None else float(now - self.last_sent_wall)
-            _dt = min(max(_dt, 0.25 * self.period), 0.5)
-            _v = _np.asarray(s.v, dtype=float)
-            _vp = _np.asarray(self.last_sent.v, dtype=float)
-            _d = _v - _vp
-            _n = float(_np.linalg.norm(_d))
-            _lim = self.ff_acc_max * _dt
-            if _n > _lim > 0:
-                _v = _vp + _d * (_lim / _n)
-                from planner.cmd_stream import CmdSample as _CS2
-                s = _CS2(_np.asarray(s.p, dtype=float), _v, _np.asarray(s.a, dtype=float), s.yaw,
-                         s.yaw_dot, s.trajectory_id, s.trajectory_flag, s.frame_id)
-                self.n_clamped_v += 1
-        if self.lead_s > 0.0:
-            import numpy as _npl
-            _v = _npl.asarray(s.v, dtype=float)
-            _p = _npl.asarray(s.p, dtype=float) + self.lead_s * _v
-            from planner.cmd_stream import CmdSample as _CS4
-            s = _CS4(_p, _v, _npl.asarray(s.a, dtype=float), s.yaw, s.yaw_dot,
-                     s.trajectory_id, s.trajectory_flag, s.frame_id)
-            self.n_lead += 1
-        if self.gov and self.last_sent is not None and self.bridge is not None:
-            import numpy as _npg
-            try:
-                _st = self.bridge.state()
-                self.gov_err = float(_npg.hypot(_st.pos[0] - s.p[0], _st.pos[1] - s.p[1]))
-            except Exception:
-                pass
-            _dtg = self.period if self.last_sent_wall is None else float(now - self.last_sent_wall)
-            _dtg = min(max(_dtg, 0.0), 0.05)
-            if self.gov_err > self.gov_e_hi:
-                self._gov_s = max(self.gov_s_min, self._gov_s - _dtg * (1.0 - self.gov_s_min) / self.gov_tau_dn)
-            elif self.gov_err < self.gov_e_lo:
-                self._gov_s = min(1.0, self._gov_s + _dtg * (1.0 - self.gov_s_min) / self.gov_tau_up)
-            if self._gov_s < 0.999:
-                _pp = _npg.asarray(self.last_sent.p, dtype=float)
-                _vv = _npg.asarray(self.last_sent.v, dtype=float)
-                _aa = _npg.asarray(self.last_sent.a, dtype=float)
-                from planner.cmd_stream import CmdSample as _CS3
-                s = _CS3(_pp + self._gov_s * (_npg.asarray(s.p, float) - _pp),
-                         _vv + self._gov_s * (_npg.asarray(s.v, float) - _vv),
-                         _aa + self._gov_s * (_npg.asarray(s.a, float) - _aa),
-                         s.yaw, s.yaw_dot, s.trajectory_id, s.trajectory_flag, s.frame_id)
-                self.n_gov_slow += 1
         p_f = self.bridge.send_cmd(s, self.calib, yaw_rad=yaw, fields=self.fields)
-        self.last_sent, self.last_sent_w, self.last_sent_wall = s, p_f, now
+        self.last_tx_us = time.monotonic_ns() // 1_000
         self.last_flag = s.trajectory_flag
         self.n_sent += 1
         if self._rate_t0 is None:
@@ -378,6 +191,10 @@ class CmdRelay:
     def completed(self) -> bool:
         """The plan box has declared the tour FINISHED (and is still talking, by construction)."""
         return self.newest is not None and self.newest.trajectory_flag == TRAJECTORY_STATUS_COMPLETED
+
+    @property
+    def aborted(self) -> bool:
+        return self.newest is not None and self.newest.trajectory_flag == TRAJECTROY_STATUS_ABORT
 
     def age_s(self, now=None):
         if self.newest_wall is None:
@@ -458,26 +275,9 @@ class BridgeProcess:
         # an injected transport is live from construction: the merged client's bench/setup calls
         # start_ros() before run(), and start_ros() builds the relay against self.bridge
         self.bridge = bridge
-        # ---- PLANNER-SIDE SPEED CAP (owner 2026-12-01: "one method for many speeds") -------------------
-        # The wire-level governor was rejected: throttling the forwarded reference makes the aircraft fall
-        # behind its PLAN, and the mission criteria are plan-relative.  This publishes an ABSOLUTE plan-speed
-        # cap (m/s) to SUPER (/plan/speed_cap): the planner slows its own envelope and REPLANS, so the
-        # aircraft still flies the plan -- just a slower one.  One error budget, any speed, any map.
-        import os as _os2
-        self._cap_on = (_os2.environ.get("BRIDGE_CAP", "0") == "1")
-        self._cap_vmax = float(_os2.environ.get("BRIDGE_CAP_VMAX", "1.5"))
-        self._cap_vfloor = float(_os2.environ.get("BRIDGE_CAP_VFLOOR", "1.2"))
-        self._cap_e_lo = float(_os2.environ.get("BRIDGE_CAP_E_LO", "0.10"))
-        self._cap_gain = float(_os2.environ.get("BRIDGE_CAP_GAIN", "3.0"))
-        self._cap_alpha = float(_os2.environ.get("BRIDGE_CAP_ALPHA", "0.35"))
-        self._cap_hz = float(_os2.environ.get("BRIDGE_CAP_HZ", "10.0"))
-        self._cap = self._cap_vmax
-        self._cap_t0 = 0.0
-        self._cap_pub = None
         self.t_wall0 = time.monotonic()
         self.lio = {"t_us": 0, "p": np.zeros(3), "q": np.array([1.0, 0.0, 0.0, 0.0]),
-                    "v": np.zeros(3), "n": 0, "rate": 0.0, "rate_slow": 0.0, "last_wall": 0.0,
-                    "prev_p": None, "v_source": "diff", "v_seen": 0}
+                    "v": np.zeros(3), "n": 0, "rate_slow": 0.0, "last_wall": 0.0}
         self.nav_sent = 0
         #: THE NAV GATE (round 89).  The LIO's own world pose occasionally runs away (MEASURED
         #: `missionA-kx8-03-01`: y from +3.1 m to -117 m in 6.5 s, yaw +154 deg in one 5 ms sample, then
@@ -491,12 +291,9 @@ class BridgeProcess:
         self._nav_prev = None
         self.nav_skipped = 0
         self.nav_skip_run = 0
-        #: how many step-velocities were clamped / how often the stamps and the wall clock disagreed
-        self.nav_v_clamped = 0
-        self.nav_dt_mismatch = 0
-        #: monotone floor for the estimator feed's time_usec (EKF3 rejects/ignores a sample whose stamp is
-        #: older than the last one it saw; the boot-clock conversion jitters by a few ms)
-        self._last_feed_us = 0
+        self._nav_checked_us = None
+        self._nav_sent_source_us = None
+        self._nav_sample_ok = False
         # explicit extnav gates (see the argument help): all disabled/pass-through by default
         self._nav_quality = max(0, min(100, int(getattr(args, "nav_quality", 100) or 0)))
         self._nav_min_quality = int(getattr(args, "nav_min_quality", 0) or 0)
@@ -553,16 +350,17 @@ class BridgeProcess:
         g_dps = float(getattr(self.args, "nav_gate_dps", 900.0))
         prev = self._nav_prev
         yaw = self._yaw_of(q)
-        self._nav_prev = (int(t_us), np.array(p, float).copy(), yaw)
-        if prev is None or g_mps <= 0.0:
+        if prev is None:
+            self._nav_prev = (t_us, p.copy(), yaw)
             return True
-        dt = (int(t_us) - prev[0]) * 1e-6
-        if dt <= 1e-9:
-            return True
-        spd = float(np.linalg.norm(np.array(p, float) - prev[1])) / dt
+        dt = (t_us - prev[0]) * 1e-6
+        if dt <= 0.0:
+            return False
+        spd = float(np.linalg.norm(p - prev[1])) / dt
         dyaw = abs((yaw - prev[2] + math.pi) % (2.0 * math.pi) - math.pi)
         w_dps = math.degrees(dyaw) / dt
-        if spd <= g_mps and (g_dps <= 0.0 or w_dps <= g_dps):
+        if (g_mps <= 0.0 or spd <= g_mps) and (g_dps <= 0.0 or w_dps <= g_dps):
+            self._nav_prev = (t_us, p.copy(), yaw)
             self.nav_skip_run = 0
             return True
         self.nav_skipped += 1
@@ -622,7 +420,6 @@ class BridgeProcess:
                              reliability=ReliabilityPolicy.RELIABLE,
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.node.create_subscription(Odometry, self.args.lio_topic, self.on_lio, best_effort)
-        self.node.create_subscription(Odometry, self.args.lio_vel_topic, self.on_lio_vel, best_effort)
         self.node.create_subscription(PoseStamped, self.args.trigger_topic, self.on_trigger, latched)
         self.status_pub = self.node.create_publisher(String, self.args.status_topic, 10)
         # the FCU's own estimate on a topic (see `tick()`); empty topic = off, which is what every sortie up to
@@ -638,69 +435,42 @@ class BridgeProcess:
         self.relay = CmdRelay(self.bridge, self.calib, rate_hz=self.args.wire_hz,
                               fields=self.args.setpoint_mode, yaw_rad=self.args.yaw,
                               log=self.log, silence_abort_s=self.args.silence_abort_s,
-                              topic=self.args.cmd_topic,
-                              ff_vel_max=self.args.ff_vel_max, ff_acc_max=self.args.ff_acc_max,
-                              ff_acc_slew=self.args.ff_acc_slew,
-                              ff_acc_zero_z=self.args.ff_acc_zero_z)
-        if self.args.setpoint_mode != "pos" and (self.args.ff_vel_max > 0 or self.args.ff_acc_max > 0
-                                                 or self.args.ff_acc_slew > 0):
-            self.log("bridge/relay: feed-forward clamps ON -- |v| <= %.2f m/s, |a| <= %.2f m/s^2, "
-                     "|da/dt| <= %.2f m/s^3 (position untouched; wire.csv records the clamped values)"
-                     % (self.args.ff_vel_max, self.args.ff_acc_max, self.args.ff_acc_slew))
+                              topic=self.args.cmd_topic)
+        if (self.args.ff_vel_max or self.args.ff_acc_max or self.args.ff_acc_slew
+                or self.args.ff_acc_zero_z or self.args.lio_vel_topic):
+            self.log("bridge: legacy --ff-* / --lio-vel-topic options have no effect")
         self.relay.attach(self.node)
         self.rclpy = rclpy
 
     # ---- callbacks ---------------------------------------------------------------------------------
     def on_lio(self, m):
         now = time.monotonic()
-        p = np.array([m.pose.pose.position.x, m.pose.pose.position.y, m.pose.pose.position.z])
-        q = np.array([m.pose.pose.orientation.w, m.pose.pose.orientation.x,
-                      m.pose.pose.orientation.y, m.pose.pose.orientation.z])
-        dt = max(1e-3, now - self.lio["last_wall"])
-        self.lio.update(t_us=int(m.header.stamp.sec) * 1_000_000 + int(m.header.stamp.nanosec) // 1000,
-                        p=p, q=q, n=self.lio["n"] + 1, last_wall=now,
-                        rate=1.0 / dt if self.lio["n"] else 0.0)
-        self.lio["rate_slow"] = 0.0 if self.lio["n"] == 0 else \
-            (0.9 * self.lio.get("rate_slow", 0.0) + 0.1 * (1.0 / dt))
-        if self.lio["v_source"] == "diff":
-            # ★ THE DIFFERENCE'S dt COMES FROM THE MESSAGE STAMPS, NOT THE WALL CLOCK (PHASE 3) ★
-            #   PHASE 3 measured the failure this prevents: with the bridge half and the supervisor half sharing
-            #   ONE rclpy node, the LIO callbacks can be delivered in a BURST after a slow loop iteration.  Two
-            #   messages 5 ms apart in the LIO's own stamps then arrive ~0.2 ms apart on the wall clock, and
-            #   `(p - p_prev) / dt_wall` turns a 5 mm step into a 25 m/s "velocity".  That number goes straight
-            #   into ODOMETRY #331's velocity field, which EKF3 fuses: on `missionA-phase3a-01-01` the FCU's own
-            #   altitude estimate ran to +4.75 m while the model was on the ground.  The stamps are the stream's
-            #   own time base (D4) and they do not jitter with OUR scheduling, so they are what the difference
-            #   must use; the wall clock is only the fallback when a producer sends no stamps.
-            t_us = int(self.lio["t_us"])
-            prev_t = self.lio.get("prev_t_us")
-            dt_st = None if not prev_t else (t_us - int(prev_t)) * 1e-6
-            self.lio["prev_t_us"] = t_us
-            if self.lio["prev_p"] is not None and dt_st is not None and 1e-4 < dt_st < 0.2:
-                dt_use = float(dt_st)
-                if abs(dt_use - dt) > 2.0 * dt and dt > 0.0:
-                    self.nav_dt_mismatch += 1
-                v_step = (p - self.lio["prev_p"]) / dt_use
-                # the airframe cannot move faster than --nav-vmax (default 15 m/s); a step beyond that is a
-                # measurement glitch, and forwarding it corrupts the EKF's velocity state
-                vmax = float(getattr(self.args, "nav_vmax", 15.0))
-                step_speed = float(np.linalg.norm(v_step))
-                if vmax > 0.0 and step_speed > vmax:
-                    self.nav_v_clamped += 1
-                    if self.nav_v_clamped in (1, 10, 100) or self.nav_v_clamped % 500 == 0:
-                        self.log("bridge/lio-v: CLAMPED a %.1f m/s step-velocity (gate %.1f); %d clamped, "
-                                 "%d stamp/wall dt mismatches so far"
-                                 % (step_speed, vmax, self.nav_v_clamped, self.nav_dt_mismatch))
-                    v_step = v_step * (vmax / step_speed)
-                self.lio["v"] = 0.8 * self.lio["v"] + 0.2 * v_step
-            self.lio["prev_p"] = p.copy()
+        source_us = stamp_us(m.header.stamp)
+        if self.lio["n"] and source_us <= self.lio["t_us"]:
+            return
 
-    def on_lio_vel(self, m):
-        v = np.array([m.twist.twist.linear.x, m.twist.twist.linear.y, m.twist.twist.linear.z])
-        if float(np.linalg.norm(v)) > 1e-6:
-            self.lio["v"] = v
-            self.lio["v_source"] = "lio/odom"
-            self.lio["v_seen"] += 1
+        pose = m.pose.pose
+        twist = m.twist.twist.linear
+        p = np.array([pose.position.x, pose.position.y, pose.position.z])
+        q = np.array([pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z])
+        v_body = np.array([twist.x, twist.y, twist.z])
+        q_norm = np.linalg.norm(q)
+        if (not np.all(np.isfinite(p)) or not np.all(np.isfinite(v_body))
+                or not np.isfinite(q_norm) or q_norm < 1e-9):
+            self.nav_skipped += 1
+            return
+        vmax = self.args.nav_vmax
+        if vmax > 0 and np.linalg.norm(v_body) > vmax:
+            self.nav_skipped += 1
+            return
+
+        # The odometry's twist is expressed in its child (body) frame.
+        q = q / q_norm
+        v = frames.R_from_q(q) @ v_body
+        dt = max(1e-3, now - self.lio["last_wall"])
+        rate = 1.0 / dt if self.lio["n"] else 0.0
+        self.lio.update(t_us=source_us, p=p, q=q, v=v, n=self.lio["n"] + 1,
+                        last_wall=now, rate_slow=0.9 * self.lio["rate_slow"] + 0.1 * rate)
 
     def on_trigger(self, m):                                            # noqa: ARG002
         """THE GO.  The supervisor publishes it (latched, once) when the vehicle is airborne and holding;
@@ -709,6 +479,67 @@ class BridgeProcess:
         self.relay.enable("the supervisor's %s" % self.args.trigger_topic)
 
     # ---- the loop ----------------------------------------------------------------------------------
+    def send_nav_sample(self, now):
+        """Send a fresh odometry sample once and record any refusal."""
+        if self._nav_t0 is None:
+            self._nav_t0 = now
+        if now - self._nav_t0 >= 1.0:
+            self.nav_hz_measured = self._nav_n / (now - self._nav_t0)
+            self._nav_t0, self._nav_n = now, 0
+        if not self.lio["n"]:
+            return
+
+        source_us = self.lio["t_us"]
+        p, q, v = self.lio["p"], self.lio["q"], self.lio["v"]
+        if source_us != self._nav_checked_us:
+            self._nav_sample_ok = self.nav_gate_ok(source_us, p, q)
+            self._nav_checked_us = source_us
+
+        age = now - self.lio["last_wall"]
+        refused = nav_gates.refusal_reason(self._nav_sample_ok, age, self._nav_quality,
+                                           self._nav_min_quality, self._nav_max_age)
+        if not refused and source_us == self._nav_sent_source_us:
+            return
+        if refused == 2:
+            self.nav_age_refused += 1
+        elif refused == 3:
+            self.nav_quality_refused += 1
+
+        feed_us = 0
+        if not refused:
+            if self._nav_last_ok_wall and (now - self._nav_last_ok_wall) > self._nav_reset_gap > 0.0:
+                self._nav_reset_counter = (self._nav_reset_counter + 1) & 0xFF
+                self.nav_resets += 1
+                self.log("bridge: estimator feed resumed after %.2f s (reset_counter=%d)"
+                         % (now - self._nav_last_ok_wall, self._nav_reset_counter))
+            self._nav_last_ok_wall = now
+            # The pose and velocity apply at the LIO/IMU sample time. The FCU
+            # converts this clock to boot time before EKF fusion.
+            feed_us = source_us
+            lead = self.args.nav_lead_s
+            if lead:
+                p = p.copy()
+                p[:2] -= v[:2] * lead
+            self.bridge.send_external_nav_l(feed_us, p, q, v, self.calib,
+                                            z_trim=self.args.nav_z_trim_m,
+                                            quality=self._nav_quality,
+                                            reset_counter=self._nav_reset_counter)
+            self._nav_sent_source_us = source_us
+            self.nav_sent += 1
+            self._nav_n += 1
+
+        if self.nav_log is not None:
+            st = self.bridge.state()
+            self.nav_log.write(
+                "%.4f,%d,%d,%.4f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.6f,%.6f,%.6f,%.6f,%d,"
+                "%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%d,%d,%d,%s,%.1f,%d,%d\n"
+                % (now, feed_us, source_us, age, *p, *v, *q, refused, *st.pos, *st.vel,
+                   int(st.ekf_ok), int(getattr(st, "ekf_flags", 0)), int(st.armed), st.mode,
+                   self.nav_hz_measured, self._nav_quality, self._nav_reset_counter))
+            self._nav_log_n += 1
+            if self._nav_log_n % 100 == 0:
+                self.nav_log.flush()
+
     def tick(self, now):
         """One wire tick: the estimator feed at --nav-hz, then the relay's setpoint at --wire-hz."""
         # ASK AGAIN UNTIL THE FCU ANSWERS.  `MAV_CMD_SET_MESSAGE_INTERVAL` sent once, before the FCU's EKF has
@@ -727,117 +558,12 @@ class BridgeProcess:
         if self.next_nav is None:
             self.next_nav = now
         if now >= self.next_nav:
-            self.next_nav = now + 1.0 / self.args.nav_hz
-            if self.lio["n"]:
-                _phys_ok = self.nav_gate_ok(self.lio["t_us"], self.lio["p"], self.lio["q"])
-                _age = (now - self.lio["last_wall"]) if self.lio["last_wall"] else 0.0
-                # the decision table lives in nav_gates.py so it is unit-testable without a flight
-                _refuse_why = nav_gates.refusal_reason(_phys_ok, _age, self._nav_quality,
-                                                       self._nav_min_quality, self._nav_max_age)
-                _ok = _refuse_why == 0
-                if _refuse_why == 2:
-                    self.nav_age_refused += 1
-                elif _refuse_why == 3:
-                    self.nav_quality_refused += 1
-                if _ok:
-                    if self._nav_last_ok_wall and (now - self._nav_last_ok_wall) > self._nav_reset_gap > 0.0:
-                        self._nav_reset_counter = (self._nav_reset_counter + 1) & 0xFF
-                        self.nav_resets += 1
-                        self.log("bridge: estimator feed resumed after %.2f s -- declaring a RESET to the EKF "
-                                 "(reset_counter=%d)" % (now - self._nav_last_ok_wall,
-                                                         self._nav_reset_counter))
-                    self._nav_last_ok_wall = now
-                if _ok:
-                    # ★ THE ESTIMATOR FEED IS STAMPED WITH REAL TIME, NEVER WITH SIMULATION OR FCU TIME ★
-                    #   OWNER DIRECTIVE 2026-11-25: "必须用真实 time.time/mono 给的时间，即使是仿真也要尽量实时"
-                    #   -- the flight path must be identical to the real aircraft's, so the timestamp of an
-                    #   ODOMETRY sample is OUR clock (monotonic) at the moment the data exists, minus its age.
-                    #   AND THAT IS THE CORRECT INTERFACE FOR ARDUPILOT: `JitterCorrection` maps an offboard
-                    #   timestamp into the FCU's own time domain by learning the least-lag offset between our
-                    #   stamps and the FCU's arrival time (max lag 500 ms).  So the base of our clock does not
-                    #   matter to the FCU at all -- only that it advances at 1x real time and that a sample is
-                    #   never "from the future".  An earlier version of this code stamped the feed in the FCU's
-                    #   boot clock (read from SYSTEM_TIME); that works in the lab but would need the FCU's
-                    #   clock on the aircraft for no reason, so it is removed.
-                    age_wall = max(0.0, now - self.lio["last_wall"]) if self.lio["last_wall"] else 0.0
-                    t_feed = int(time.monotonic() * 1e6) - int(age_wall * 1e6)
-                    t_feed = max(t_feed, self._last_feed_us + 1000)
-                    self._last_feed_us = t_feed
-                    _lead = float(getattr(self.args, "nav_lead_s", 0.0) or 0.0)
-                    _p_feed = self.lio["p"]
-                    if _lead != 0.0 and self.lio["v"] is not None:
-                        _p_feed = np.asarray(self.lio["p"], float).copy()
-                        _p_feed[:2] = _p_feed[:2] - np.asarray(self.lio["v"], float)[:2] * _lead
-                        if self.lio["n"] == 1 or self.lio["n"] % 2000 == 0:
-                            self.log("bridge/nav-lead: feeding p - v*%.3f s (|v| %.2f)" %
-                                     (_lead, float(np.linalg.norm(np.asarray(self.lio["v"], float)[:2]))))
-                    self.bridge.send_external_nav_l(t_feed, _p_feed, self.lio["q"],
-                                                    self.lio["v"], self.calib,
-                                                    z_trim=getattr(self.args, "nav_z_trim_m", 0.0),
-                                                    quality=self._nav_quality,
-                                                    reset_counter=self._nav_reset_counter)
-                    self.nav_sent += 1
-                if self.nav_log is not None:
-                    p_, q_, v_ = self.lio["p"], self.lio["q"], self.lio["v"]
-                    age = now - self.lio["last_wall"] if self.lio["last_wall"] else 0.0
-                    st_ = self.bridge.state() if self.bridge is not None else None
-                    if st_ is not None:
-                        fpos, fvel = st_.pos, st_.vel
-                        ekf_ok, ekf_flags = int(bool(st_.ekf_ok)), int(getattr(st_, "ekf_flags", 0))
-                        armed, mode = int(bool(st_.armed)), str(st_.mode)
-                    else:
-                        fpos, fvel = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
-                        ekf_ok, ekf_flags, armed, mode = 0, 0, 0, ""
-                    t_feed_log = locals().get("t_feed", 0) if _ok else 0
-                    self.nav_log.write(
-                        "%.4f,%d,%d,%.4f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.6f,%.6f,%.6f,%.6f,%d,"
-                        "%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%d,%d,%d,%s,%.1f,%d,%d\n"
-                        % (now, int(t_feed_log), int(self.lio["t_us"]), age, p_[0], p_[1], p_[2],
-                           v_[0], v_[1], v_[2],
-                           q_[0], q_[1], q_[2], q_[3], int(_refuse_why),
-                           fpos[0], fpos[1], fpos[2], fvel[0], fvel[1], fvel[2],
-                           ekf_ok, ekf_flags, armed, mode, self.nav_hz_measured,
-                           int(self._nav_quality), int(self._nav_reset_counter)))
-                    self._nav_log_n += 1
-                    if self._nav_log_n % 100 == 0:
-                        self.nav_log.flush()
-                if self._nav_t0 is None:
-                    self._nav_t0, self._nav_n = now, 0
-                self._nav_n += 1
-                # ★ A WINDOW, NOT A LIFETIME AVERAGE (2026-11-07 audit, finding 3) ★
-                #   `_nav_t0` used to be set once and never reset, and `_nav_n` was never cleared, so
-                #   `nav_hz` was "packets since launch / seconds since launch": MEASURED 6745/145.8 s =
-                #   46.3 Hz against the printed 46.8, and a 30 s stall at the END of a flight moved it by
-                #   ~3 %, i.e. the only estimator-feed gate in the stack could not fire on the failure it
-                #   exists for.  Closing the window every second makes it "the last second's rate".
-                if now - self._nav_t0 >= 1.0:
-                    self.nav_hz_measured = self._nav_n / (now - self._nav_t0)
-                    self._nav_t0, self._nav_n = now, 0
+            self.next_nav += 1.0 / self.args.nav_hz
+            if self.next_nav < now:
+                self.next_nav = now + 1.0 / self.args.nav_hz
+            self.send_nav_sample(now)
+
         sent = self.relay.tick(now)
-        if self._cap_on and self.node is not None:
-            if self._cap_pub is None:
-                from std_msgs.msg import Float32 as _F32
-                self._cap_pub = self.node.create_publisher(_F32, "/plan/speed_cap", 10)
-                self.log("bridge/speed-cap: publishing an absolute plan-speed cap on /plan/speed_cap "
-                         "(vmax %.2f, floor %.2f, e_lo %.2f, gain %.2f)"
-                         % (self._cap_vmax, self._cap_vfloor, self._cap_e_lo, self._cap_gain))
-            if now - self._cap_t0 >= 1.0 / max(0.5, self._cap_hz):
-                self._cap_t0 = now
-                try:
-                    _st = self.bridge.state() if self.bridge is not None else None
-                    _e = 0.0
-                    _lp = getattr(self.relay, "last_sent_w", None)
-                    if _st is not None and _lp is not None:
-                        _e = float(math.hypot(_st.pos[0] - _lp[0], _st.pos[1] - _lp[1]))
-                    _tgt = self._cap_vmax - self._cap_gain * max(0.0, _e - self._cap_e_lo)
-                    _tgt = max(self._cap_vfloor, min(self._cap_vmax, _tgt))
-                    self._cap += self._cap_alpha * (_tgt - self._cap)
-                    from std_msgs.msg import Float32 as _F32
-                    _m = _F32()
-                    _m.data = float(self._cap)
-                    self._cap_pub.publish(_m)
-                except Exception:
-                    pass
         # THE FCU'S OWN ESTIMATE, AS A ROS TOPIC.  `LocalState.pos/vel` is what the flight controller
         # BELIEVES -- parsed from MAVLink `LOCAL_POSITION_NED` (#32, requested at `--nav-hz`-ish rate in
         # `mavlink_impl.py:93` and already used by the FSM) -- and it is a DIFFERENT stream from the SITL truth
@@ -879,7 +605,7 @@ class BridgeProcess:
             mask = {"pos": POS_YAW_MASK, "posvel": POS_VEL_YAW_MASK,
                     "posvelacc": POS_VEL_ACC_YAW_MASK}[self.args.setpoint_mode]
             self.wire_log.write("%.4f,%s,%d,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,"
-                                "%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%d\n"
+                                "%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%d,%d,%d,%d,%d\n"
                                 % (now, self.args.setpoint_mode,
                                    mavutil.mavlink.MAV_FRAME_LOCAL_NED, mask,
                                    cmd.p[0], cmd.p[1], cmd.p[2],
@@ -887,11 +613,12 @@ class BridgeProcess:
                                    cmd.a[0], cmd.a[1], cmd.a[2],
                                    cmd.yaw, cmd.yaw_dot,
                                    -float(p_f[2]), p_f[0], p_f[1], p_f[2], yaw_out,
-                                   cmd.trajectory_id, cmd.trajectory_flag))
+                                   cmd.trajectory_id, cmd.trajectory_flag, self.relay.newest_source_us,
+                                   int(self.relay.newest_wall * 1e6), self.relay.last_tx_us))
             self.wire_log.flush()
         if sent is not None and self.sp_log is not None:
             p_f, yaw_out, cmd = sent
-            st = self.bridge.state()
+            fcu_boot_ms, fcu_rx_us, fcu_p, fcu_v = self.bridge.state().position_sample
             # FRAME OF THE VELOCITY AND ACCELERATION COLUMNS.  `p_f` is W (send_cmd rotated it), and
             # until 2026-10-xx the next six numbers were written STRAIGHT FROM `cmd.v` / `cmd.a`, i.e. in
             # L.  A 90.05 deg calib yaw then makes the log look like the aircraft flies perpendicular to
@@ -906,22 +633,20 @@ class BridgeProcess:
                    else cmd.a)
             self.sp_log.write(
                 "%.4f,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,"
-                "%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\n" % (
+                "%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%d,%d,%d,%d,%d\n" % (
                     now, self.lio["t_us"], p_f[0], p_f[1], p_f[2],
                     v_w[0], v_w[1], v_w[2], a_w[0], a_w[1], a_w[2],
-                    st.pos[0], st.pos[1], st.pos[2], st.vel[0], st.vel[1], st.vel[2],
-                    self.lio["p"][0], self.lio["p"][1], self.lio["p"][2], yaw_out))
+                    *fcu_p, *fcu_v,
+                    self.lio["p"][0], self.lio["p"][1], self.lio["p"][2], yaw_out,
+                    self.relay.newest_source_us, int(self.relay.newest_wall * 1e6),
+                    self.relay.last_tx_us, fcu_boot_ms, fcu_rx_us))
             self.sp_log.flush()
 
     def status_line(self):
         st = self.bridge.state()
-        # Round 87: the three feed-forward clamp counters go on the status line, because "did the clamp
-        # bite?" is a measurable question and the whole point of the clamps is that they should be the
-        # plan's OWN envelope (max_vel / max_acc) and therefore almost never bind.  `cv`/`ca`/`sa` are
-        # clamped-velocity / clamped-acceleration / slewed-acceleration sample counts since launch.
         return ("nav_hz=%.1f nav_age=%.2f nav_sent=%d nav_skip=%d nav_age_ref=%d nav_q_ref=%d nav_resets=%d "
                 "lio_hz=%.1f relay=%d sent=%d mode=%s armed=%d "
-                "plan_rx=%d plan_ids=%d plan_age=%.2f plan_flag=%s refused=%d cv=%d ca=%d sa=%d sr=%d"
+                "plan_rx=%d plan_ids=%d plan_age=%.2f plan_flag=%s refused=%d"
                 % (self.nav_hz_measured,
                    0.0 if not self.lio["n"] else time.monotonic() - self.lio["last_wall"],
                    self.nav_sent, self.nav_skipped, self.nav_age_refused, self.nav_quality_refused,
@@ -929,8 +654,7 @@ class BridgeProcess:
                    1 if self.relay.enabled else 0,
                    self.relay.n_sent, st.mode, 1 if st.armed else 0, self.relay.n_rx,
                    len(self.relay.ids_seen), self.relay.age_s(), self.relay.last_flag,
-                   self.relay.n_refused, self.relay.n_clamped_v, self.relay.n_clamped_a,
-                   self.relay.n_slewed_a, self.relay.n_slew_reset))
+                   self.relay.n_refused))
 
     def check_own_links(self):
         """CONDITION 1 OF THE F2 GATE: VERIFY the streams this process depends on, do not assume them.
@@ -963,8 +687,8 @@ class BridgeProcess:
         while time.monotonic() - t1 < 1.0:
             self.rclpy.spin_once(self.node, timeout_sec=0.02)
         hz = (self.lio["n"] - n0) / (time.monotonic() - t1)
-        self.log("bridge/process: %s at %.1f Hz MEASURED (floor %.1f Hz), %s for the velocity"
-                 % (self.args.lio_topic, hz, self.args.lio_floor_hz, self.lio["v_source"]))
+        self.log("bridge/process: %s at %.1f Hz (floor %.1f Hz), with body-frame twist"
+                 % (self.args.lio_topic, hz, self.args.lio_floor_hz))
         if hz < self.args.lio_floor_hz:
             self.log("REFUSING TO STREAM: the LIO input is %.1f Hz, below the %.1f Hz floor"
                      % (hz, self.args.lio_floor_hz))
@@ -993,8 +717,10 @@ class BridgeProcess:
             self.sp_log = open(self.args.setpoint_log, "w")
             # ALL cmd_* COLUMNS ARE IN W (the plan box publishes L; send_cmd places it in W and the
             # log records what was placed).  lio_* is L on purpose -- it is the raw estimator pose.
+            # Legacy t_sim_us still identifies the latest LIO source sample.
             self.sp_log.write("t_wall,t_sim_us,cmd_x,cmd_y,cmd_z,vel_x,vel_y,vel_z,acc_x,acc_y,acc_z,"
-                              "fcu_x,fcu_y,fcu_z,fcu_vx,fcu_vy,fcu_vz,lio_x,lio_y,lio_z,yaw_cmd\n")
+                              "fcu_x,fcu_y,fcu_z,fcu_vx,fcu_vy,fcu_vz,lio_x,lio_y,lio_z,yaw_cmd,"
+                              "cmd_source_us,cmd_rx_mono_us,wire_tx_mono_us,fcu_boot_ms,fcu_rx_mono_us\n")
         if getattr(self.args, "nav_log", ""):
             self.nav_log = open(self.args.nav_log, "w")
             self.nav_log.write("t_wall,t_feed_us,t_us,age_s,px,py,pz,vx,vy,vz,qw,qx,qy,qz,refused,"
@@ -1012,7 +738,8 @@ class BridgeProcess:
             # about RECT25 (docs/metrics/f2-supervisor-20261016.txt).
             self.wire_log.write("t_wall,fields,frame_id,type_mask,p_l_x,p_l_y,p_l_z,v_l_x,v_l_y,"
                                 "v_l_z,a_l_x,a_l_y,a_l_z,yaw_l,yaw_dot_l,z_ned,p_w_x,p_w_y,p_w_z,"
-                                "yaw_out,trajectory_id,trajectory_flag\n")
+                                "yaw_out,trajectory_id,trajectory_flag,"
+                                "cmd_source_us,cmd_rx_mono_us,wire_tx_mono_us\n")
     def close_logs(self):
         """Close the wire records (the merged client owns the process lifetime)."""
         for attr in ("sp_log", "wire_log", "nav_log"):
@@ -1035,6 +762,8 @@ class BridgeProcess:
         st = self.bridge.state() if self.bridge is not None else None
         if st is not None and self.relay is not None and self.relay.enabled and st.armed and st.mode not in ("GUIDED", ""):
             self.relay.disable("the FCU left GUIDED (%s): the plan is off the wire" % st.mode)
+        if self.relay is not None and self.relay.aborted and self.relay.enabled:
+            self.relay.disable("the plan declared the tour ABORTED")
         if self.relay is not None and self.relay.completed and self.relay.enabled:
             self.relay.disable("the plan declared the tour COMPLETE")
         self.tick(now)
@@ -1070,6 +799,8 @@ class BridgeProcess:
             st = self.bridge.state()
             if self.relay.enabled and st.armed and st.mode not in ("GUIDED", ""):
                 self.relay.disable("the FCU left GUIDED (%s): the plan is off the wire" % st.mode)
+            if self.relay.aborted and self.relay.enabled:
+                self.relay.disable("the plan declared the tour ABORTED")
             if self.relay.completed and self.relay.enabled:
                 self.relay.disable("the plan declared the tour COMPLETE")
             self.tick(now)
@@ -1106,7 +837,7 @@ def add_bridge_arguments(ap):
     ap.add_argument("--trigger-topic", default=TRIGGER_TOPIC_DEFAULT)
     ap.add_argument("--status-topic", default=STATUS_TOPIC_DEFAULT)
     ap.add_argument("--lio-topic", default="/lio/robo/odom")
-    ap.add_argument("--lio-vel-topic", default="/lio/odom")
+    ap.add_argument("--lio-vel-topic", default="", help=argparse.SUPPRESS)
     ap.add_argument("--lio-wait-s", type=float, default=30.0)
     ap.add_argument("--lio-floor-hz", type=float, default=20.0,
                     help="REFUSE to stream below this measured input rate (condition 1 of the F2 gate)")
@@ -1130,30 +861,10 @@ def add_bridge_arguments(ap):
                          "reset (reset_counter++), so EKF3 accepts the jump instead of rejecting it "
                          "(0 = off)")
     ap.add_argument("--fields", dest="setpoint_mode", default="pos", choices=["pos", "posvel", "posvelacc"])
-    # ---- CLAMPS ON THE FORWARDED FEED-FORWARD (round 85) -------------------------------------------
-    # WHY: opening the acceleration channel (`--fields posvelacc`) hands ArduPilot a number that its
-    # `shape_pos_vel_accel_xy` adds to the velocity target UNSHAPED (`limit_total=false`), where the FCU's
-    # own reference model would otherwise have shaped it through WP_ACC / PSC_NE_JERK.  Two measurements
-    # in this project say the raw number is not safe: Flight D (lio_avoid/docs/STATUS.md:158) got 2.7x
-    # worse tracking and a -0.226 m pillar penetration the moment the mask was opened, and the G2 note in
-    # `mavlink_impl.send_cmd` shows a zero-acceleration tail letting the aircraft fly on 2.6 m.
-    # MEASURED on SUPER's own stream (scripts/accel_quality.py, pv1-02-02): |a| p50 1.68 / p90 4.85 /
-    # max 5.21 m/s^2 -- bounded -- but a STEP of up to 6.7 m/s^2 between two consecutive 20 ms samples
-    # (4.7 % of steps above 1.0), because a replan replaces the polynomial.  A step is not a feed-forward.
-    # So the clamp lives HERE, on the stream, and every value it changes is visible in wire.csv.
-    # Defaults are OFF (0) so that no other arm's behaviour changes.
-    ap.add_argument("--ff-vel-max", type=float, default=0.0,
-                    help="clamp the forwarded velocity magnitude to this (m/s); 0 = no clamp")
-    ap.add_argument("--ff-acc-max", type=float, default=0.0,
-                    help="clamp the forwarded acceleration magnitude to this (m/s^2); 0 = no clamp")
-    ap.add_argument("--ff-acc-slew", type=float, default=0.0,
-                    help="limit the change of the forwarded acceleration to this (m/s^2 per second); 0 = off")
-    ap.add_argument("--ff-acc-zero-z", action="store_true",
-                    help="forward the HORIZONTAL acceleration only, with a_z = 0. MEASURED (round 85, "
-                         "scripts/vertical_forensics.py): with the full a field on the wire the FCU's own "
-                         "position-controller target (PSCD.TPD) exceeded the commanded z in 14.6 %% of "
-                         "samples (max +4.5 m) while the command stayed at 2.0 m; with `posvel` it was "
-                         "1.1 %%. Zeroing the vertical component isolates that channel.")
+    ap.add_argument("--ff-vel-max", type=float, default=0.0, help=argparse.SUPPRESS)
+    ap.add_argument("--ff-acc-max", type=float, default=0.0, help=argparse.SUPPRESS)
+    ap.add_argument("--ff-acc-slew", type=float, default=0.0, help=argparse.SUPPRESS)
+    ap.add_argument("--ff-acc-zero-z", action="store_true", help=argparse.SUPPRESS)
     # THE PHYSICAL NAV GATE SCALES WITH THE SPEED LADDER (2026-11-26).  It refuses an external-nav frame
     # whose implied step speed exceeds --nav-gate-mps (default 5.0), which is correct at 1.35 m/s but at 8 m/s
     # it refused LEGITIMATE frames: bench phase6h had 44 reason-1 refusals and the supervisor aborted with
@@ -1196,8 +907,7 @@ def add_bridge_arguments(ap):
                     help="one row per ODOMETRY #331 actually sent (THE ESTIMATOR FEED's own record); "
                          "empty = off")
     ap.add_argument("--nav-vmax", type=float, default=15.0,
-                    help="clamp on the step-velocity that goes into #331 (m/s); a larger step is a "
-                         "measurement glitch, not flight")
+                    help="reject LIO body velocity above this magnitude (m/s); 0 disables")
     ap.add_argument("--wire-log", default="",
                     help="one row per setpoint PUT ON MESSAGE 84: the L input beside the W/wire "
                          "output and the field mask.  Without it, \"the plan published a clean "
@@ -1205,7 +915,6 @@ def add_bridge_arguments(ap):
 
 
 def bridge_main(argv=None) -> int:
-    import argparse
     ap = argparse.ArgumentParser(description="the bridge as its own process (F2)")
     add_bridge_arguments(ap)
     args = ap.parse_args(argv)

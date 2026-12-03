@@ -245,6 +245,12 @@ else(ROS_EDITION STREQUAL "ROS2")
     LIBRARY_NAME ${PROJECT_NAME}
   )
 
+  option(LIVOX_MESSAGES_ONLY "Build ROS interfaces for simulated Livox input" OFF)
+  if(LIVOX_MESSAGES_ONLY)
+    ament_auto_package()
+    return()
+  endif()
+
   ## make sure the livox_lidar_sdk_shared library is installed
   find_library(LIVOX_LIDAR_SDK_LIBRARY liblivox_lidar_sdk_shared.so /usr/local/lib REQUIRED)
 

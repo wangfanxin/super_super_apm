@@ -48,7 +48,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import frames                    # noqa: E402
 from mavlink.base import Mode                 # noqa: E402
-from planner.cmd_stream import TRAJECTORY_STATUS_COMPLETED   # noqa: E402
+from planner.cmd_stream import TRAJECTROY_STATUS_ABORT, TRAJECTORY_STATUS_COMPLETED   # noqa: E402
 
 HOME_LAT, HOME_LON, HOME_ALT = -35.363261, 149.165230, 584.0
 GATES = {
@@ -104,7 +104,14 @@ class TapTruth:
         self.n += 1
 
 
-def geofence_verdict(tap, geofence_m, now, grace_s, disagree_m=2.0, ignore_m=50.0):
+def inside_geofence(p, geofence_m, bounds=None):
+    if bounds is None:
+        bounds = (-geofence_m, geofence_m, -geofence_m, geofence_m)
+    xmin, xmax, ymin, ymax = bounds
+    return xmin <= p[0] <= xmax and ymin <= p[1] <= ymax
+
+
+def geofence_verdict(tap, geofence_m, now, grace_s, disagree_m=2.0, ignore_m=50.0, bounds=None):
     """(breach, note) for the geofence gate -- with the teleport guard folded in.
 
     `note` is "" when the breach is real and nothing more needs saying, and a short explanation otherwise
@@ -134,15 +141,14 @@ def geofence_verdict(tap, geofence_m, now, grace_s, disagree_m=2.0, ignore_m=50.
     """
     if tap.n <= 0:
         return False, ""
-    inside = abs(tap.p[0]) <= geofence_m and abs(tap.p[1]) <= geofence_m
-    if inside:
+    if inside_geofence(tap.p, geofence_m, bounds):
         return False, ""
     fcu = getattr(tap, "fcu_p", None)
     disagree = None
     fcu_outside = None
     if fcu is not None:
         disagree = float(np.linalg.norm(np.asarray(tap.p[:2]) - np.asarray(fcu[:2])))
-        fcu_outside = bool(abs(fcu[0]) > geofence_m or abs(fcu[1]) > geofence_m)
+        fcu_outside = not inside_geofence(fcu, geofence_m, bounds)
     # (2) a coordinate EVENT: the whole stream moved by a distance no airframe could fly in one tick
     if tap.last_jump_wall is not None and (now - tap.last_jump_wall) <= grace_s:
         if fcu_outside:
@@ -171,6 +177,12 @@ class Supervisor:
         rclpy node, and drive the bridge half from this supervisor's own pump loop.  Nothing injected keeps
         the historical two-process behaviour."""
         self.args = args
+        self.fast_startup = getattr(args, "fast_startup", False)
+        bounds = getattr(args, "geofence_bounds", None)
+        if bounds is not None:
+            xmin, xmax, ymin, ymax = bounds
+            if not all(map(math.isfinite, bounds)) or xmin >= xmax or ymin >= ymax:
+                raise ValueError("--geofence-bounds needs finite ordered min/max pairs")
         self._injected_bridge = bridge
         self._injected_node = node
         self.tick_hook = tick_hook
@@ -487,8 +499,8 @@ class Supervisor:
                                       time.monotonic() - self.fcu_div_since))
             else:
                 self.fcu_div_since = None
-        if self.tap.n > 0 and (abs(self.tap.p[0]) > self.args.geofence_m or
-                               abs(self.tap.p[1]) > self.args.geofence_m):
+        bounds = getattr(self.args, "geofence_bounds", None)
+        if self.tap.n > 0 and not inside_geofence(self.tap.p, self.args.geofence_m, bounds):
             # hand the FCU's own position to the verdict, but ONLY while it is fresh: a dead bridge must
             # degrade to the tap-only geofence, not to a permanent "suppressed"
             self.tap.fcu_p = None
@@ -497,7 +509,7 @@ class Supervisor:
                 self.tap.fcu_p = self.fcu["p"]
             breach, note = geofence_verdict(self.tap, self.args.geofence_m, time.monotonic(),
                                             self.args.geo_grace_s, self.args.truth_disagree_m,
-                                            self.args.truth_ignore_m)
+                                            self.args.truth_ignore_m, bounds=bounds)
             if breach:
                 msg = "geofence: truth at [%+.2f %+.2f]" % (self.tap.p[0], self.tap.p[1])
                 if note:
@@ -648,6 +660,9 @@ class Supervisor:
                 if self.bridge.state().last_position_us != n0:
                     n0 = self.bridge.state().last_position_us
                     n += 1
+                elapsed = time.monotonic() - t0
+                if self.fast_startup and elapsed >= 1.0 and n / elapsed >= self.args.link_floor_hz:
+                    break
             hz = n / (time.monotonic() - t0)
             self.log("supervisor: stage 2 attempt %d/%d (%s) -- LOCAL_POSITION_NED %.1f Hz MEASURED on "
                      "this endpoint (floor %.1f Hz)"
@@ -681,11 +696,18 @@ class Supervisor:
         # (the bridge loads the same --calib-file the plan box publishes with, so the L->W->wire round trip
         # is exact; see `bridge/bridge_node.py::load_calib` for why that moved).
         samples = []
+        last_sample = (-1, -1)
         t_end = time.monotonic() + 3.0
         while time.monotonic() < t_end:
             self.pump(0.02)
             if self.tap.n > 0 and self.lio["n"] > 0:
+                sample = (self.tap.n, self.lio["n"])
+                if self.fast_startup and (sample[0] == last_sample[0] or sample[1] == last_sample[1]):
+                    continue
+                last_sample = sample
                 samples.append((self.lio["p"].copy(), self.tap.p.copy()))
+                if self.fast_startup and len(samples) >= 25:
+                    break
         if len(samples) < 20:
             return "not enough parked samples to check the alignment"
         L = np.array([s[0] for s in samples])
@@ -702,7 +724,8 @@ class Supervisor:
         self.log("setting the EKF origin")
         if not self.bridge.set_ekf_origin(HOME_LAT, HOME_LON, HOME_ALT, pump=self.pump):
             return "EKF origin never accepted"
-        self.pump(0.5)
+        if not self.fast_startup:
+            self.pump(0.5)
         if not self.check_position_stream("after the EKF origin, which is what makes Copter able to send "
                                           "a position at all"):
             return "this process's own position stream never arrived after the EKF origin"
@@ -901,6 +924,8 @@ class Supervisor:
             self.pump(0.05)
             if self.abort_reason:
                 return self.abort_reason
+            if self.plan["flag"] == TRAJECTROY_STATUS_ABORT:
+                return "THE PLAN BOX ABORTED: waypoint %s could not be reached" % self.plan["last_tid"]
             if self.plan["flag"] == TRAJECTORY_STATUS_COMPLETED:
                 self.log("the plan box has DECLARED THE TOUR COMPLETE (trajectory_flag = COMPLETED after "
                          "waypoint %s): %.1f s of route, %d setpoints relayed by the bridge"
@@ -1101,6 +1126,8 @@ def add_supervisor_arguments(ap):
                          "the whole climb (BENCH: a 2.50 m command is ACCEPTED and ADOPTED as 2.50 m above "
                          "the pad, CTUN DAlt peak +2.525).  THE FLOWN ONE IS PRINTED AT START-UP")
     ap.add_argument("--hold", type=float, default=3.0, help="seconds at the take-off point before the go")
+    ap.add_argument("--fast-startup", action="store_true",
+                    help="advance parked SITL preflight on fresh sensor and FCU confirmations")
     ap.add_argument("--climb-guard-m", type=float, default=1.0,
                     help="ABORT if the truth climbs this far above the commanded take-off altitude "
                          "before the trigger: until the plan setpoints reach the FCU, nothing the "
@@ -1127,6 +1154,8 @@ def add_supervisor_arguments(ap):
                     help="the F1 sequencing (go after the hold), kept for the A/B -- it is the "
                          "sequence that let the take-off target run away")
     ap.add_argument("--geofence-m", type=float, default=4.60)
+    ap.add_argument("--geofence-bounds", type=float, nargs=4, metavar=("XMIN", "XMAX", "YMIN", "YMAX"),
+                    help="axis-aligned geofence in world ENU metres (overrides --geofence-m)")
     #: how long after a truth-stream TELEPORT the geofence stays suppressed (see TapTruth).  A frame change
     #: moves the stream once; 2 s is longer than the one tick it takes the geofence to re-read it and much
     #: shorter than any real excursion (the enforcer needs ~1 s to cross 10 m at its own limit).
@@ -1210,8 +1239,9 @@ def main(argv=None) -> int:
     os.makedirs(os.path.dirname(os.path.abspath(phase_log)), exist_ok=True)
     GATES["geofence_m"] = args.geofence_m
     print("supervisor: endpoint %s (its OWN), phase log %s" % (args.mav, args.phase_log), flush=True)
-    print("supervisor: gates -- geofence %.2f m on TRUTH, nav floor %.1f Hz, plan silence %.1f s, "
-          "class 76 only (it never sends a setpoint)" % (args.geofence_m, args.nav_floor_hz,
+    fence = str(args.geofence_bounds) if args.geofence_bounds else "%.2f m" % args.geofence_m
+    print("supervisor: gates -- geofence %s on TRUTH, nav floor %.1f Hz, plan silence %.1f s, "
+          "class 76 only (it never sends a setpoint)" % (fence, args.nav_floor_hz,
                                                          args.plan_silence_s), flush=True)
     # WHICH TAKE-OFF CONTRACT IS FLOWN, IN THE RUN'S OWN WORDS.  Two mechanisms exist and they fly very
     # different profiles, so a reader must not have to infer which one from a number in the log.

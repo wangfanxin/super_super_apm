@@ -211,6 +211,9 @@ namespace geometry_utils {
     double findInteriorDist(const Eigen::MatrixX4d& hPoly,
                             Eigen::Vector3d& interior);
 
+    double findLevelInteriorDist(const Eigen::MatrixX4d& hPoly, double altitude,
+                                 Eigen::Vector3d& interior);
+
     // Each row of hPoly is defined by h0, h1, h2, h3 as
     // h0*x + h1*y + h2*z + h3 <= 0
     bool findInterior(const Eigen::MatrixX4d& hPoly,

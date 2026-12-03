@@ -5,7 +5,7 @@ This is the implementation that does the frame maths itself, so it is the one to
 
   * **position setpoints** go out as `SET_POSITION_TARGET_LOCAL_NED` (84) in `MAV_FRAME_LOCAL_NED` (1).
     The numbers must be NED, so F's (x, y, z) = (East, North, Up) becomes (North, East, Down) =
-    (y, x, -z).  The type mask uses POSITION_IGNORE|ACCELERATION_IGNORE|VELOCITY_IGNORE and passes yaw.
+    (y, x, -z). The field mask selects P, PV, or PVA. Yaw is sent as a heading and yaw rate is masked.
   * **the external nav** goes out as `ODOMETRY` (331) with `frame_id = MAV_FRAME_LOCAL_FRD` (20) and
     `child_frame_id = MAV_FRAME_BODY_FRD` (12).  MEASURED FROM SOURCE (FRAMES.md 0.2): in any other pair
     of frames ArduPilot drops the message without a word.  Its position is consumed as NED and its
@@ -148,6 +148,8 @@ class MavlinkBridge(Bridge):
                 self._state.vel = [m.vy, m.vx, -m.vz]
                 self._state.last_position_us = int(time.monotonic() * 1e6)
                 self._state.t_us = self._state.last_position_us
+                self._state.position_sample = (int(m.time_boot_ms), self._state.last_position_us,
+                                               tuple(self._state.pos), tuple(self._state.vel))
             elif t == "HEARTBEAT":
                 _was = (self._state.armed, self._state.mode)
                 self._state.armed = bool(m.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)

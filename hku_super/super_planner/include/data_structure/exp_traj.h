@@ -39,6 +39,7 @@ namespace super_planner {
         Trajectory yaw_traj_{};
 
         double start_WT_{0.0};
+        double goal_passage_TT_{-1.0};
 
         /* The safe flight corridor */
         PolytopeVec sfc_{};
@@ -93,6 +94,15 @@ namespace super_planner {
             flag_empty_ = false;
             on_backup_start_TT = _on_backup_start_TT;
             on_backup_end_TT = _on_backup_end_TT;
+            goal_passage_TT_ = -1.0;
+        }
+
+        void setGoalPassageTime(double time) {
+            goal_passage_TT_ = time;
+        }
+
+        double getGoalPassageTime() const {
+            return flag_empty_ ? -1.0 : goal_passage_TT_;
         }
 
         double getTotalDuration() const {

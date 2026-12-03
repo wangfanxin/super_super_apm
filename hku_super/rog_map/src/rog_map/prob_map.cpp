@@ -324,6 +324,10 @@ void ProbMap::slideAllMap(const rog_map::Vec3f& pos) {
 }
 
 void ProbMap::updateProbMap(const PointCloud& cloud, const Pose& pose) {
+    updateProbMap(cloud, pose, pose.first);
+}
+
+void ProbMap::updateProbMap(const PointCloud& cloud, const Pose& pose, const Vec3f& ray_origin) {
     TimeConsuming tc("updateMap", false);
     const Vec3f& pos = pose.first;
     time_consuming_[4] = cloud.size();
@@ -354,7 +358,7 @@ void ProbMap::updateProbMap(const PointCloud& cloud, const Pose& pose) {
 
     updateLocalBox(pos);
     TimeConsuming t_raycast("raycast", false);
-    raycastProcess(cloud, pos);
+    raycastProcess(cloud, ray_origin);
     time_consuming_[1] = t_raycast.stop();
     raycast_data_.batch_update_counter++;
     if (raycast_data_.batch_update_counter >= cfg_.batch_update_size) {
@@ -687,18 +691,25 @@ void ProbMap::missPointUpdate(const Vec3f& pos, const int& hash_id, const int& h
     }
 }
 
-void ProbMap::raycastProcess(const PointCloud& input_cloud, const Vec3f& cur_odom) {
-    // bounding box of updated region
-    raycast_data_.cache_box_min = cur_odom;
-    raycast_data_.cache_box_max = cur_odom;
+void ProbMap::raycastProcess(const PointCloud& input_cloud, const Vec3f& ray_origin) {
     Vec3f raycast_box_min, raycast_box_max;
-
     {
         std::lock_guard<std::mutex> lck{raycast_data_.raycast_range_mtx};
         raycast_box_max = raycast_data_.local_update_box_max;
         raycast_box_min = raycast_data_.local_update_box_min;
     }
+    // Plane and box clipping assume the ray starts inside the mapped volume.
+    // Skip this scan's hit/miss updates if the sensor is outside it. Sliding and
+    // the first-frame clearing still use the body position in updateProbMap.
+    if (!ray_origin.allFinite() || (cfg_.raycasting_en &&
+        (ray_origin.z() < cfg_.virtual_ground_height || ray_origin.z() > cfg_.virtual_ceil_height ||
+         (ray_origin.array() < raycast_box_min.array()).any() ||
+         (ray_origin.array() > raycast_box_max.array()).any()))) {
+        return;
+    }
 
+    raycast_data_.cache_box_min = ray_origin;
+    raycast_data_.cache_box_max = ray_origin;
     /// Step 1; Raycast and add to update cache.
     const int& cloud_in_size = input_cloud.size();
     // new version of raycasting process
@@ -725,7 +736,7 @@ void ProbMap::raycastProcess(const PointCloud& input_cloud, const Vec3f& cur_odo
         // no raycasting, purely add occ pints
         if (!cfg_.raycasting_en) {
             if (insideLocalMap(p)) {
-                double sqrdis = (p - cur_odom).squaredNorm();
+                double sqrdis = (p - ray_origin).squaredNorm();
                 if(sqrdis<cfg_.sqr_raycast_range_min){
                     continue;
                 }
@@ -742,42 +753,44 @@ void ProbMap::raycastProcess(const PointCloud& input_cloud, const Vec3f& cur_odo
         // 1.3) filter for virtual ceil and ground
         if (p.z() > cfg_.virtual_ceil_height) {
             update_hit = false;
-            // find the intersect point with the ceil
-            const double dz = p.z() - cur_odom.z();
-            const double pc = cfg_.virtual_ceil_height - cur_odom.z();
-            p = cur_odom + (p - cur_odom).normalized() * pc / dz;
+            // Intersect the full ray displacement with the ceiling plane.
+            const double dz = p.z() - ray_origin.z();
+            const double pc = cfg_.virtual_ceil_height - ray_origin.z();
+            p = ray_origin + (p - ray_origin) * (pc / dz);
         }
         else if (p.z() < cfg_.virtual_ground_height) {
             update_hit = false;
-            // find the intersect point with the ground
-            const double dz = p.z() - cur_odom.z();
-            const double pc = cfg_.virtual_ground_height - cur_odom.z();
-            p = cur_odom + (p - cur_odom).normalized() * pc / dz;
+            // Intersect the full ray displacement with the ground plane.
+            const double dz = p.z() - ray_origin.z();
+            const double pc = cfg_.virtual_ground_height - ray_origin.z();
+            p = ray_origin + (p - ray_origin) * (pc / dz);
         }
 
         // 1.4) bounding box filter
         // raycasting max
-        const double sqr_dis = (p - cur_odom).squaredNorm();
+        const double sqr_dis = (p - ray_origin).squaredNorm();
         if (sqr_dis > cfg_.sqr_raycast_range_max) {
             double k = cfg_.raycast_range_max / sqrt(sqr_dis);
-            p = k * (p - cur_odom) + cur_odom;
+            p = k * (p - ray_origin) + ray_origin;
             update_hit = false;
-        }
-
-        if(sqr_dis < cfg_.sqr_raycast_range_min) {
-            continue;
         }
 
         // local map bound
         if (((p - raycast_box_min).minCoeff() < 0) ||
             ((p - raycast_box_max).maxCoeff() > 0)) {
             p = lineBoxIntersectPoint(p,
-                                      cur_odom,
+                                      ray_origin,
                                       raycast_box_min,
                                       raycast_box_max);
             update_hit = false;
         }
 
+        // Clipping can put the endpoint before the start of the measured ray.
+        const double clipped_sqr_dis = (p - ray_origin).squaredNorm();
+        if (!std::isfinite(clipped_sqr_dis) || clipped_sqr_dis <= 0.0 ||
+            clipped_sqr_dis < cfg_.sqr_raycast_range_min) {
+            continue;
+        }
 
         // record cache box size;
         raycast_data_.cache_box_min = raycast_data_.cache_box_min.cwiseMin(p);
@@ -795,7 +808,7 @@ void ProbMap::raycastProcess(const PointCloud& input_cloud, const Vec3f& cur_odo
     if (cfg_.raycasting_en) {
         // 4) process all inf points, updae free probability
         for (const auto& p : raycasting_cloud) {
-            Vec3f raycast_start = (p - cur_odom).normalized() * cfg_.raycast_range_min + cur_odom;
+            Vec3f raycast_start = (p - ray_origin).normalized() * cfg_.raycast_range_min + ray_origin;
             raycast_data_.raycaster.setInput(raycast_start, p);
             Vec3f ray_pt;
             while (raycast_data_.raycaster.step(ray_pt)) {

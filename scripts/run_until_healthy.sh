@@ -41,7 +41,7 @@ WHAT=${2:-super}
 ARM=${3:-lio}
 ATTEMPTS=${4:-4}
 TAKEOFF_M=${TAKEOFF_M:-0.2}
-CALIB=${DSH_ROOT}/calib/calib.json
+CALIB=$CALIB_FILE
 
 # ---- PROFILE: which configuration to fly ------------------------------------------------
 # `repro` exists because "the SUPER layer does not fly" and "this harness's flight
@@ -112,10 +112,10 @@ TIMEOUT_S=${TIMEOUT_S:-300}
 # caps it at net.core.rmem_max, which defaults to 4 MB here (~22 s of tap at 180 kB/s -- not
 # enough for a long stall).  This raises the cap when sudo is available without a prompt, and
 # says so; without sudo the sim still works, the buffer just stays smaller.
-if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+if [ "${TRUTH_SRC:-simstate}" = tap ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
   sudo -n sysctl -w net.core.rmem_max=33554432 >/dev/null 2>&1 && \
     echo "  tap buffer cap raised: net.core.rmem_max=32 MB"
-else
+elif [ "${TRUTH_SRC:-simstate}" = tap ]; then
   echo "  note: no passwordless sudo -- net.core.rmem_max stays at $(sysctl -n net.core.rmem_max 2>/dev/null)"
 fi
 
@@ -125,8 +125,14 @@ export TAP=14580 FAN=14581 PORT0=5780 PORT1=5781 PORT2=5782 PORT3=5783
 export LOCK=/tmp/lio_avoid_sortie_super.lock
 
 for i in $(seq 1 "$ATTEMPTS"); do
-  TAG="$PREFIX-$(printf '%02d' "$i")"
-  echo "=========== attempt $i/$ATTEMPTS  tag=$TAG  what=$WHAT  arm=$ARM  world=$WORLD_NAME  geofence=${GEOFENCE_M}m"
+  ATTEMPT_TAG="$PREFIX-$(printf '%02d' "$i")"
+  TAG=$ATTEMPT_TAG
+  RUN_SUFFIX=2
+  while [ -e "$LIO_LOGS/missionA-$TAG" ]; do
+    TAG="$ATTEMPT_TAG-r$RUN_SUFFIX"
+    RUN_SUFFIX=$((RUN_SUFFIX + 1))
+  done
+  echo "=========== attempt $i/$ATTEMPTS  tag=$TAG  what=$WHAT  arm=$ARM  world=$WORLD_NAME"
   if [ -f "$LOCK" ]; then
     p=$(cut -d: -f1 "$LOCK" 2>/dev/null || echo "")
     # the pid must still BE the sortie: a killed run can leave a lock whose pid the kernel has recycled
@@ -137,10 +143,9 @@ for i in $(seq 1 "$ATTEMPTS"); do
     echo "  stale sortie lock (pid ${p:-?} not a run-mission) removed"
     rm -f "$LOCK"
   fi
-  bash "$ROOT/scripts/clean_harness.sh" | sed 's/^/  /'
 
   if [ "$ARM" = "lio" ]; then
-    NAV=lio; ALT=lio
+    NAV=lio; ALT=${ALT_MODE:-lio}
     # the planner MUST convert with the same file the bridge uses, or every goal is skewed
     CALIB_ARG="--calib-file $CALIB"
   else
@@ -157,47 +162,15 @@ for i in $(seq 1 "$ATTEMPTS"); do
 
   if [ "$WHAT" = "super" ]; then
     PLANNER=$SUP
-    # SUPER_CONFIG selects the planner's ceiling: `super_lio_15m.yaml` is the graded file
-    # (max_vel 7 / max_acc 6.5); `super_lio_15m_gentle.yaml` differs ONLY in that ceiling
-    # (max_vel 3 / max_acc 3) and exists to prove the 12-waypoint mission completes before the
-    # speed is raised.  See scripts/make_super_gentle_config.sh.
-    SUPER_CONFIG=${SUPER_CONFIG:-super_lio_15m.yaml}
-    # `--vertical-first-m` MUST be here.  run-mission.sh builds $VERTICAL_ARG and appends it only to
-    # the BUILT-IN rectangle planner's argv (line 381); for a path planner it passes ${CMD_ARGS}
-    # verbatim (line 415).  Without it the banner says "NO vertical leg in custom's argv" and the
-    # aircraft never gets the pad-above target the pacer's _arm needs (z > 0.5), so it never leaves
-    # the ground: MEASURED, setpoints.csv 0 rows, "ABORT: never left the ground".
+    SUPER_CONFIG=${SUPER_CONFIG:-super_planner_sitl_2ms.yaml}
     CMD_ARGS="--super-config $SUPER_CONFIG --square-m $SQUARE_M --laps $LAPS --z $Z_M \
---tour ${TOUR:-square} \
---arrive-m $ARRIVE_M --hold-s $HOLD_S --first-hold-s 3.0 --leg-timeout-s 40 \
---settle-speed ${SETTLE_SPEED:-1.5} --settle-s ${SETTLE_S:-0.5} \
---vertical-first-m $Z_M --vertical-hold-s 3.0 \
---ref-max-speed-mps ${REF_MAX_MPS:-6.0} --ref-max-speed-z-mps ${REF_MAX_Z_MPS:-1.5} \
---ref-clamp-m ${REF_CLAMP_M:-1.2} \
---ref-z-hold ${REF_Z_HOLD:-0} --ref-z-tol ${REF_Z_TOL:-0.20} --ref-z-latch-m ${REF_Z_LATCH_M:-1.60} \
---entry-max-speed-mps ${ENTRY_MAX_MPS:-0} \
---resync-s ${RESYNC_S:-1.5} --pre-goal-m ${PRE_GOAL_M:-0} \
---final-arrive-m ${FINAL_ARRIVE_M:-0.0} --pass-by-m ${PASS_BY_M:-0.0} \
---pass-by-long-m ${PASS_BY_LONG_M:-0.0} \
---goal-pva ${GOAL_PVA:-0} --corner-speed ${CORNER_SPEED:-2.0} \
---corner-mode ${CORNER_MODE:-outgoing} \
---corner-speed-list "${CORNER_SPEED_LIST:-${CORNER_SPEED:-2.0}}" \
---ref-no-retract ${REF_NO_RETRACT:-0} \
---goal-lead ${GOAL_LEAD:-0} --corner-carry-m ${CORNER_CARRY_M:-0} \
---ref-washout-tau ${REF_WASHOUT_TAU:-0} --ref-washout-vmax ${REF_WASHOUT_VMAX:-0.15} \
---ref-gov-kp ${REF_GOV_KP:-12.0} --ref-gov-acc ${REF_GOV_ACC:-8.0} --ref-gov-dec ${REF_GOV_DEC:-0.0} \
---ref-gov-along ${REF_GOV_ALONG:-1} --ref-gov-ks ${REF_GOV_KS:-4.0} --ref-gov-maxlag ${REF_GOV_MAXLAG:-0} \
---ref-gov-min-mps ${REF_GOV_MIN:-0} --ref-gov-plan-feed ${REF_GOV_PLAN_FEED:-0} --ref-gov-plan-feed-ks ${REF_GOV_PLAN_FEED_KS:-4.0} \
---ref-along-floor ${REF_ALONG_FLOOR:-0.0} --ref-catchup-mps ${REF_CATCHUP_MPS:-0.5} --ref-lead-s ${REF_LEAD_S:-0.0} \
---clr-gov-margin ${CLR_GOV_MARGIN:-0} --clr-gov-look-m ${CLR_GOV_LOOK_M:-0.40} \
---ref-v-slew ${REF_V_SLEW:-0} --ref-blend-s ${REF_BLEND_S:-0} --ref-blend-dp ${REF_BLEND_DP:-0.40} --ref-blend-dv ${REF_BLEND_DV:-0.35} --ref-blend-vlow ${REF_BLEND_VLOW:-0} --ref-blend-gain ${REF_BLEND_GAIN:-0.5} --ref-z-offset-m ${REF_Z_OFFSET_M:-0} \
---ref-shape ${REF_SHAPE:-0} --ref-shape-a-max ${REF_SHAPE_A_MAX:-6.0} --ref-shape-jerk-max ${REF_SHAPE_JERK_MAX:-130.0} \
---ref-shape-kp ${REF_SHAPE_KP:-8.0} --ref-shape-kv ${REF_SHAPE_KV:-10.0} --ref-shape-v-max ${REF_SHAPE_VMAX:-0} --ref-shape-lag-m ${REF_SHAPE_LAG_M:-0.60} \
---plan-debug ${PLAN_DEBUG:-0} --leg-debug ${LEG_DEBUG:-0} \
---stale-s ${REF_STALE_S:-1.0} \
---stale-resend-s ${STALE_RESEND_S:-0.8} --stale-resend-gap-s ${STALE_RESEND_GAP_S:-0.8} --stale-resend-max ${STALE_RESEND_MAX:-5} --stale-fail-s ${REF_STALE_FAIL_S:-3.0} \
---super-odom /lio/robo/odom --super-cloud /lio/cloud_world \
---world "$SIM_ROOT/worlds/${WORLD_NAME:-square15_forest.yaml}" $CALIB_ARG"
+--tour ${TOUR:-world} \
+--arrive-m $ARRIVE_M --hold-s $HOLD_S --first-hold-s ${FIRST_HOLD_S:-3.0} \
+--leg-timeout-s ${LEG_TIMEOUT_S:-35} --flight-speed ${FLIGHT_SPEED:-2.0} \
+--settle-speed ${SETTLE_SPEED:-0.30} --settle-s ${SETTLE_S:-0.6} \
+--vertical-first-m $Z_M --final-arrive-m ${FINAL_ARRIVE_M:-0.25} \
+--pass-by-m ${PASS_BY_M:-0.34} --pass-by-long-m ${PASS_BY_LONG_M:-0.55} \
+--corner-speed ${CORNER_SPEED:-0.45}"
   elif [ "$WHAT" = "pvabench" ]; then
     # TRACKING BENCH: a known analytic PVA reference (sines of increasing amplitude) with NO planner and NO
     # obstacles.  Peak speed = A*omega (1..8 m/s) and peak accel = A*omega^2 (1..8 m/s^2).  This is the arm
@@ -231,8 +204,8 @@ for i in $(seq 1 "$ATTEMPTS"); do
   fi
 
   ( cd "$CODE" || exit 1
-    set +u; source /opt/ros/humble/setup.bash; source "$WS/install/setup.bash"
-    [ "$WHAT" = "super" ] && source ${WS_SUPER}/install/setup.bash
+    set +u; source "${ROS_SETUP:?source ROS 2 first}"; source "$WS/install/setup.bash"
+    [ "$WHAT" = "super" ] && source "$WS_SUPER/install/setup.bash"
     set -u
     # ★★ THE STALE COPY OF THE LAUNCH COMMAND USED TO SIT HERE ★★
     #   Round 89's first fix added the guard and a corrected command BELOW this point but left the original
@@ -273,7 +246,7 @@ for i in $(seq 1 "$ATTEMPTS"); do
       echo "          would die as 'THE PLAN BOX IS NOT TALKING'; see docs/internal/FLIGHT-ANALYSIS.md §89)" >&2
       exit 2
     }
-    echo "  launch         : PLANNER=$PLANNER LIDAR_POINTS=${LIDAR_POINTS:-10000} LIDAR_SCHEDULER=${LIDAR_SCHEDULER:-legacy} tag=$TAG"
+    echo "  launch         : PLANNER=$PLANNER LIDAR_POINTS=${LIDAR_POINTS:-10000} LIDAR_SCHEDULER=${LIDAR_SCHEDULER:-new} tag=$TAG"
     timeout "$TIMEOUT_S" env NAV_SOURCE="$NAV" ALT_MODE="$ALT" PLANNER="$PLANNER" \
       TAP="$TAP" FAN="$FAN" PORT0="$PORT0" PORT1="$PORT1" PORT2="$PORT2" PORT3="$PORT3" LOCK="$LOCK" \
       WORLD="$SIM_ROOT/worlds/$WORLD_NAME" \
@@ -285,16 +258,16 @@ for i in $(seq 1 "$ATTEMPTS"); do
       SUP_ARGS="--climb-guard-m ${CLIMB_GUARD_M:-2.5} --nav-skip-max-per-s ${NAV_SKIP_MAX:-10.0}" \
       CMD_ARGS="$CMD_ARGS" \
       bash "$CODE/run-mission.sh" "$TAG" > "/tmp/$TAG.log" 2>&1 )
-  echo "  RUN_EXIT=$?"
+  RUN_RC=$?
+  echo "  RUN_EXIT=$RUN_RC"
 
   D=${LIO_LOGS}/missionA-$TAG
-  [ -d "$D" ] || D=${LIO_LOGS}/missionA-$TAG
 
   LIO=$(wc -l < "$D/lio.csv" 2>/dev/null || echo 0)
   SET=$(wc -l < "$D/setpoints.csv" 2>/dev/null || echo 0)
   REF=$(grep -o 'SUPER ref [0-9]*' "$D/traj.log" 2>/dev/null | awk '{print $3}' | sort -n | tail -1)
   REF=${REF:-0}
-  AB=$(grep -h 'ABORT' "$D/supervisor.log" 2>/dev/null | tail -1 | cut -c1-150)
+  AB=$(grep -h 'ABORT' "$D/supervisor.log" "$D/fcu_client.log" 2>/dev/null | tail -1 | cut -c1-150)
   RTF=$(grep -o 'rtf [0-9.]*' "$D/truth_report.txt" 2>/dev/null | head -1 | awk '{print $2}')
   RTF=${RTF:-0}
   # ★ the gate is on the FLIGHT window, not the whole tap window (round 89) ★
@@ -310,16 +283,18 @@ for i in $(seq 1 "$ATTEMPTS"); do
   #   fence.  Every one of the 14 fence escapes measured tonight had cast_max >= 184 ms and skipped >= 70,
   #   while every clean flight had cast_max <= 60 ms and skipped <= 3 -- so this is a VALIDITY gate on the
   #   same footing as the rtf gate: a starved-sensor sortie's control numbers describe the starvation.
-  LIDAR=$(python3 "$ROOT/scripts/lidar_stall.py" "$D" 2>/dev/null)
+  LIDAR=$(python3 "$ROOT/scripts/lidar_stall.py" "$D" --scan-hz "${LIDAR_SCAN_HZ:-10.0}")
+  LIDAR_RC=$?
   LIDAR=${LIDAR:-n/a}
-  WAYP=$(grep -c 'ARRIVED at waypoint' "$D/traj.log" 2>/dev/null || echo 0)
+  WAYP=$(grep -c 'ARRIVED at waypoint' "$D/traj.log" 2>/dev/null)
+  WAYP=${WAYP:-0}
 
   echo "  health: lio=$LIO setpoints=$SET super_ref=$REF waypoints=$WAYP rtf=$RTF flight_rtf=$RTFF lidar[$LIDAR]"
   [ -n "$AB" ] && echo "  abort : $AB"
   bash "$ROOT/scripts/peek.sh" "$TAG" 2>/dev/null | grep -E 'max U|起飞|max \|v\|' | sed 's/^/  /'
-  bash "$ROOT/scripts/clean_harness.sh" >/dev/null 2>&1
 
   OK=1
+  [ "$RUN_RC" = 0 ] || { echo "  NO: run-mission exited $RUN_RC"; OK=0; }
   [ "$LIO" -ge 1000 ] || { echo "  NO: the LIO delivered $LIO rows (<1000)"; OK=0; }
   [ "$SET" -ge 100 ] || { echo "  NO: only $SET setpoints reached the wire (<100)"; OK=0; }
   # The "SUPER ref" counter only exists for the SUPER arm (planner_source_super's status line).  The
@@ -331,14 +306,41 @@ for i in $(seq 1 "$ATTEMPTS"); do
     [ "$REF" -ge 1 ] || { echo "  NO: SUPER published NO reference -- everything on the wire was my hold fallback"; OK=0; }
   fi
   [ -z "$AB" ] || { echo "  NO: the supervisor aborted"; OK=0; }
-  awk "BEGIN{exit !($RTFF>=0.98 && $RTFF<=1.02)}" || { echo "  NO: host gate flight_rtf=$RTFF (take-off..land) is outside 0.98-1.02, numbers not gradeable"; OK=0; }
-  python3 "$ROOT/scripts/lidar_stall.py" "$D" >/dev/null 2>&1 \
-    || { echo "  NO: the LiDAR SIMULATOR starved the sortie [$LIDAR] -- check was >100 ms/scan or >20 scans skipped, numbers not gradeable (see docs/internal/FLIGHT-ANALYSIS.md §87)"; OK=0; }
+  awk -v r="$RTFF" 'BEGIN{exit !(r+0>=0.98 && r+0<=1.02)}' || { echo "  NO: host gate flight_rtf=$RTFF (take-off..land) is outside 0.98-1.02, numbers not gradeable"; OK=0; }
+  [ "$LIDAR_RC" = 0 ] || {
+    echo "  NO: LiDAR needs complete flight scan records, a maximum of 100 ms/scan and at most 20 skips"
+    OK=0
+  }
+  if [ "$WHAT" = super ]; then
+    score_world="$D/world_used.yaml"
+    [ -s "$D/tap.csv" ] || { echo "  NO: SUPER requires a recorded truth tap"; OK=0; }
+    [ -s "$D/flight.BIN" ] || { echo "  NO: SUPER requires an independent DataFlash truth recording"; OK=0; }
+    if [ ! -s "$score_world" ] || [ ! -s "$D/manifest.json" ]; then
+      echo "  NO: SUPER requires the archived flight world and its manifest"
+      OK=0
+    fi
+    if [ -d "$D" ]; then
+      python3 "$ROOT/scripts/score_sitl.py" --run "$D" --world "$score_world" --body-radius 0.225 \
+        --json "$D/score.json" > "$D/score-report.txt" || {
+          echo "  NO: mission score did not pass"
+          OK=0
+        }
+      echo "  mission score: $D/score.json"
+      if [ "${PLOT_RUN:-1}" = 1 ]; then
+        if python3 "$ROOT/scripts/plot_sitl.py" --run "$D" --world "$score_world" \
+          > "$D/figure-report.txt" 2>&1 && [ -f "$D/figures/index.html" ]; then
+          echo "  飞行图册: $D/figures/index.html"
+        else
+          echo "  Figure generation failed. See $D/figure-report.txt"
+        fi
+      fi
+    fi
+  fi
   if [ "$OK" = "1" ]; then
     echo "  ==> GRADEABLE: LIO alive, SUPER reference present, no abort, host kept real time. tag=$TAG"
     exit 0
   fi
-  echo "  ==> retrying"
+  if [ "$i" -lt "$ATTEMPTS" ]; then echo "  ==> retrying"; fi
 done
 echo "== $ATTEMPTS attempts, none gradeable =="
 exit 1

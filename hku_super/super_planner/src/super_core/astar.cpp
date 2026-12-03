@@ -23,6 +23,10 @@
 
 #include <path_search/astar.h>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+
 using namespace color_text;
 using namespace super_utils;
 
@@ -71,6 +75,7 @@ namespace path_search {
         md_.unknown_as_occ = flag & UNKNOWN_AS_OCCUPIED;
         md_.unknown_as_free = flag & UNKNOWN_AS_FREE;
         md_.use_inf_neighbor = flag & USE_INF_NEIGHBOR;
+        md_.horizontal = flag & HORIZONTAL;
         if (flag & DONT_USE_INF_NEIGHBOR) {
             md_.use_inf_neighbor = false;
         }
@@ -138,7 +143,7 @@ namespace path_search {
                 return tie_breaker_ * (dx + dy + dz);
             }
             case EUCL: {
-                return tie_breaker_ * (node2->id_g - node1->id_g).norm();
+                return tie_breaker_ * (node2->id_g - node1->id_g).cast<double>().norm();
             }
             default: {
                 fmt::print(fg(fmt::color::indian_red), " -- [A*] Wrong hue type.\n");
@@ -207,9 +212,17 @@ namespace path_search {
         for (auto ptr: node_path) {
             rog_map::Vec3f pos;
             globalIndexToPos(ptr->id_g, pos);
+            if (md_.horizontal) {
+                pos.z() = md_.start_pt.z();
+            }
             point_path.push_back(pos);
         }
         reverse(point_path.begin(), point_path.end());
+        if (md_.horizontal && !point_path.empty()) {
+            // The first lattice center may have less clearance than the exact
+            // splice point or held reference, even though both share a cell.
+            point_path.front() = md_.start_pt;
+        }
     }
 
     void Astar::setFineInfNeighbors(const int &neighbor_step) {
@@ -229,6 +242,93 @@ namespace path_search {
         }
     }
 
+    rog_map::vec_Vec3i Astar::bodyClearanceCells(const rog_map::Vec3f &start, const rog_map::Vec3f &end,
+                                               const rog_map::Vec3i &origin, bool edge_only) const {
+        const Vec3f margin = Vec3f::Constant(robot_body_radius_);
+        Vec3i first, last;
+        map_ptr_->probMapPosToGlobalIndex(start.cwiseMin(end) - margin, first);
+        map_ptr_->probMapPosToGlobalIndex(start.cwiseMax(end) + margin, last);
+        const Vec3f segment = end - start;
+        const double length_squared = segment.squaredNorm();
+        // Use the same touching tolerance as CIRI's test against obstacle centers.
+        const double radius = std::max(0.0, robot_body_radius_ - 1e-9);
+        const double radius_squared = radius * radius;
+        vec_Vec3i offsets;
+        for (int x = first.x(); x <= last.x(); ++x) {
+            for (int y = first.y(); y <= last.y(); ++y) {
+                for (int z = first.z(); z <= last.z(); ++z) {
+                    const Vec3i index(x, y, z);
+                    Vec3f center;
+                    map_ptr_->probMapGlobalIndexToPos(index, center);
+                    const Vec3f from_start = center - start;
+                    if (edge_only && (from_start.squaredNorm() < radius_squared ||
+                                      (center - end).squaredNorm() < radius_squared)) {
+                        // These cells have already been covered by the node checks.
+                        continue;
+                    }
+                    const double t = length_squared > 0.0
+                        ? std::clamp(from_start.dot(segment) / length_squared, 0.0, 1.0)
+                        : 0.0;
+                    if ((from_start - t * segment).squaredNorm() < radius_squared) {
+                        offsets.push_back(index - origin);
+                    }
+                }
+            }
+        }
+        return offsets;
+    }
+
+    bool Astar::bodyCellsClear(const rog_map::vec_Vec3i &offsets, const rog_map::Vec3i &origin) const {
+        return std::none_of(offsets.begin(), offsets.end(), [&](const Vec3i &offset) {
+            Vec3i index = origin + offset;
+            const auto type = map_ptr_->getGridType(index);
+            return type == OCCUPIED || type == OUT_OF_MAP;
+        });
+    }
+
+    bool Astar::isBodyLineFree(const rog_map::Vec3f &start, const rog_map::Vec3f &end) const {
+        if (!start.allFinite() || !end.allFinite() ||
+            !map_ptr_->insideLocalMap(start) || !map_ptr_->insideLocalMap(end)) {
+            return false;
+        }
+        const Vec3f span = end - start;
+        // Bound each search box even for the long straight-line shortcut.
+        const int sections = std::max(1, static_cast<int>(std::ceil(span.norm())));
+        const Vec3f step = span / sections;
+        Vec3f first = start;
+        for (int i = 1; i <= sections; ++i) {
+            const Vec3f last = i == sections ? end : start + step * i;
+            Vec3i origin;
+            map_ptr_->probMapPosToGlobalIndex(first, origin);
+            if (!bodyCellsClear(bodyClearanceCells(first, last, origin, false), origin)) {
+                return false;
+            }
+            first = last;
+        }
+        return true;
+    }
+
+    bool Astar::hasNearbyObstacle(const Vec3f &start, const Vec3f &end) const {
+        const Vec3f span = end - start;
+        const double length = span.head<2>().norm();
+        if (length < 1e-6) {
+            return false;
+        }
+        const double res = map_ptr_->getInfResolution();
+        const Vec3f side(-span.y() / length, span.x() / length, 0.0);
+        const int count = std::max(1, static_cast<int>(std::ceil(length / res)));
+        for (int i = 0; i <= count; ++i) {
+            const Vec3f p = start + (double(i) / count) * span;
+            for (double offset = res; offset < 2.0 * robot_body_radius_; offset += res) {
+                if (map_ptr_->getInfGridType(Vec3f(p + offset * side)) == OCCUPIED ||
+                    map_ptr_->getInfGridType(Vec3f(p - offset * side)) == OCCUPIED) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
 
     RET_CODE Astar::pointToPointPathSearch(const rog_map::Vec3f &start_pt, const rog_map::Vec3f &end_pt,
                                            const int &flag, const double &searching_horizon,
@@ -245,6 +345,7 @@ namespace path_search {
         rog_map::Vec3f hit_pt;
         rog_map::Vec3f local_start_pt, local_end_pt;
         bool start_pt_out_local_map = false;
+        const bool end_pt_out_local_map = !insideLocalMap(end_pt);
 
         local_start_pt = start_pt;
         local_end_pt = end_pt;
@@ -273,7 +374,7 @@ namespace path_search {
             }
         }
 
-        if (!insideLocalMap(end_pt)) {
+        if (end_pt_out_local_map) {
             rog_map::Vec3f seed_pt = start_pt_out_local_map ? md_.local_map_center_d : start_pt;
             if (rog_map::lineIntersectBox(end_pt, seed_pt, md_.local_map_min_d, md_.local_map_max_d,
                                           hit_pt)) {
@@ -303,6 +404,10 @@ namespace path_search {
             ros_ptr_->vizAstarPoints(local_end_pt, Color::Green(), "local_end_pt", 0.3,
                                      1);
         }
+        if (md_.horizontal) {
+            local_start_pt.z() = start_pt.z();
+            local_end_pt.z() = start_pt.z();
+        }
         rog_map::Vec3i start_idx, end_idx;
         posToGlobalIndex(local_start_pt, start_idx);
         posToGlobalIndex(local_end_pt, end_idx);
@@ -325,12 +430,76 @@ namespace path_search {
             return INIT_ERROR;
         }
 
+        const bool check_body = md_.horizontal && check_horizontal_body_;
+        Vec3i fine_origin = Vec3i::Zero();
+        int fine_cells_per_step = 1;
+        vec_Vec3i node_cells;
+        std::array<vec_Vec3i, 9> edge_cells;
+        vec_Vec3f clearance_offsets;
+        std::vector<float> clearance_cost;
+        const double preference_range = 2.0 * robot_body_radius_;
+        if (check_body) {
+            // ROG makes the inflated resolution an integer multiple of the fine resolution.
+            // A single set of offsets therefore represents every edge at this flight height.
+            fine_cells_per_step = std::lround(md_.resolution / map_ptr_->getResolution());
+            Vec3f reference;
+            globalIndexToPos(start_idx, reference);
+            reference.z() = md_.start_pt.z();
+            map_ptr_->probMapPosToGlobalIndex(reference, fine_origin);
+            node_cells = bodyClearanceCells(reference, reference, fine_origin, false);
+            for (int dx = -1; dx <= 1; ++dx) {
+                for (int dy = -1; dy <= 1; ++dy) {
+                    if (dx == 0 && dy == 0) {
+                        continue;
+                    }
+                    const Vec3f neighbor = reference + md_.resolution * Vec3f(dx, dy, 0.0);
+                    edge_cells[(dx + 1) * 3 + dy + 1] =
+                        bodyClearanceCells(reference, neighbor, fine_origin, true);
+                }
+            }
+            // Score only measured obstacles in the existing inflated horizontal slice.
+            // The body and swept-edge checks above remain the feasibility criterion.
+            const double resolution = map_ptr_->getInfResolution();
+            const int reach = static_cast<int>(std::ceil(preference_range / resolution));
+            for (int dx = -reach; dx <= reach; ++dx) {
+                for (int dy = -reach; dy <= reach; ++dy) {
+                    Vec3f offset(dx * resolution, dy * resolution, 0.0);
+                    if (offset.squaredNorm() < preference_range * preference_range) {
+                        clearance_offsets.push_back(offset);
+                    }
+                }
+            }
+            std::sort(clearance_offsets.begin(), clearance_offsets.end(),
+                      [](const Vec3f &a, const Vec3f &b) { return a.squaredNorm() < b.squaredNorm(); });
+            clearance_cost.assign(cfg_.map_voxel_num.x() * cfg_.map_voxel_num.y(), -1.0f);
+        }
+        const auto proximityCost = [&](const Vec3i &id) -> double {
+            float &cached = clearance_cost[getLocalIndexHash(id) / cfg_.map_voxel_num.z()];
+            if (cached < 0.0f) {
+                cached = 0.0f;
+                Vec3f p;
+                globalIndexToPos(id, p);
+                p.z() = md_.start_pt.z();
+                for (const auto &offset : clearance_offsets) {
+                    if (map_ptr_->getInfGridType(p + offset) == OCCUPIED) {
+                        cached = static_cast<float>(1.0 - offset.norm() / preference_range);
+                        break;
+                    }
+                }
+            }
+            return cached;
+        };
 
         GridNodePtr startPtr = grid_node_buffer_[getLocalIndexHash(start_idx)];
         GridNodePtr endPtr = grid_node_buffer_[getLocalIndexHash(end_idx)];
         endPtr->id_g = end_idx;
 
-        std::priority_queue<GridNodePtr, std::vector<GridNodePtr>, NodeComparator> open_set;
+        struct OpenEntry {
+            double score;
+            GridNodePtr node;
+            bool operator<(const OpenEntry &other) const { return score > other.score; }
+        };
+        std::priority_queue<OpenEntry> open_set;
         std::priority_queue<GridNodePtr, std::vector<GridNodePtr>, FrontierComparator> frontier_queue;
 
 
@@ -340,10 +509,11 @@ namespace path_search {
         startPtr->id_g = start_idx;
         startPtr->rounds = rounds_;
         startPtr->distance_score = 0;
-        startPtr->total_score = getHeu(startPtr, endPtr, cfg_.heu_type);
+        startPtr->distance_to_goal = getHeu(startPtr, endPtr, cfg_.heu_type);
+        startPtr->total_score = startPtr->distance_to_goal;
         startPtr->state = GridNode::OPENSET; //put start node in open set
         startPtr->father_ptr = NULL;
-        open_set.push(startPtr); //put start in open set
+        open_set.push({startPtr->total_score, startPtr});
         int num_iter = 0;
         vector<GridNodePtr> node_path;
 
@@ -361,9 +531,13 @@ namespace path_search {
         }
 
         while (!open_set.empty()) {
-            num_iter++;
-            current = open_set.top();
+            const auto entry = open_set.top();
             open_set.pop();
+            current = entry.node;
+            if (current->state == GridNode::CLOSEDSET || entry.score != current->total_score) {
+                continue;
+            }
+            num_iter++;
             if (cfg_.visual_process) {
                 rog_map::Vec3f local_pt;
                 globalIndexToPos(current->id_g, local_pt);
@@ -386,7 +560,7 @@ namespace path_search {
                     node_path.push_back(temp_ptr);
                 }
                 ConvertNodePathToPointPath(node_path, out_path);
-                return REACH_GOAL;
+                return end_pt_out_local_map ? REACH_HORIZON : REACH_GOAL;
             }
 
             // Distance terminate condition
@@ -411,7 +585,7 @@ namespace path_search {
 
             for (int dx = -1; dx <= 1; dx++)
                 for (int dy = -1; dy <= 1; dy++)
-                    for (int dz = -1; dz <= 1; dz++) {
+                    for (int dz = md_.horizontal ? 0 : -1; dz <= (md_.horizontal ? 0 : 1); dz++) {
                         if (dx == 0 && dy == 0 && dz == 0) {
                             continue;
                         }
@@ -471,6 +645,26 @@ namespace path_search {
                         if (flag_explored && neighborPtr->state == GridNode::CLOSEDSET) {
                             continue; //in closed set.
                         }
+                        if (check_body) {
+                            const Vec3i neighbor_fine = fine_origin + fine_cells_per_step * (neighborIdx - start_idx);
+                            if (!flag_explored && !bodyCellsClear(node_cells, neighbor_fine)) {
+                                neighborPtr->rounds = rounds_;
+                                neighborPtr->state = GridNode::CLOSEDSET;
+                                continue;
+                            }
+                            if (current == startPtr) {
+                                neighborPos.z() = md_.start_pt.z();
+                                if (!isBodyLineFree(md_.start_pt, neighborPos)) {
+                                    continue;
+                                }
+                            } else {
+                                const Vec3i current_fine =
+                                    fine_origin + fine_cells_per_step * (current->id_g - start_idx);
+                                if (!bodyCellsClear(edge_cells[(dx + 1) * 3 + dy + 1], current_fine)) {
+                                    continue;
+                                }
+                            }
+                        }
 
                         if (md_.unknown_as_occ && neighbor_type == UNKNOWN && neighborPtr) {
                             // the frontier is recorded but not expand.
@@ -483,25 +677,20 @@ namespace path_search {
                         }
 
                         neighborPtr->rounds = rounds_;
-                        double distance_score = sqrt(dx * dx + dy * dy + dz * dz);
-                        distance_score = current->distance_score + distance_score;
-                        rog_map::Vec3f pos;
-                        globalIndexToPos(neighborIdx, pos);
-                        double heu_score = getHeu(neighborPtr, endPtr, cfg_.heu_type);
-
-                        if (!flag_explored) {
-                            //discover a new node
+                        const double step = std::sqrt(dx * dx + dy * dy + dz * dz);
+                        const double proximity = check_body
+                            ? 0.5 * (proximityCost(current->id_g) + proximityCost(neighborIdx)) : 0.0;
+                        const double heu = getHeu(neighborPtr, endPtr, cfg_.heu_type);
+                        const double path_cost = current->total_score - current->distance_to_goal;
+                        const double score = path_cost + step * (1.0 + proximity) + heu;
+                        if (!flag_explored || score < neighborPtr->total_score) {
                             neighborPtr->state = GridNode::OPENSET;
                             neighborPtr->father_ptr = current;
-                            neighborPtr->distance_score = distance_score;
-                            neighborPtr->distance_to_goal = heu_score;
-                            neighborPtr->total_score = distance_score + heu_score;
-                            open_set.push(neighborPtr); //put neighbor in open set and record it.
-                        } else if (distance_score < neighborPtr->distance_score) {
-                            neighborPtr->father_ptr = current;
-                            neighborPtr->distance_score = distance_score;
-                            neighborPtr->distance_to_goal = heu_score;
-                            neighborPtr->total_score = distance_score + heu_score;
+                            // The horizon still measures physical travel, regardless of proximity cost.
+                            neighborPtr->distance_score = current->distance_score + step;
+                            neighborPtr->distance_to_goal = heu;
+                            neighborPtr->total_score = score;
+                            open_set.push({score, neighborPtr});
                         }
                     }
             double time_2 = ros_ptr_->getSimTime();
@@ -548,8 +737,7 @@ namespace path_search {
     }
 
     RET_CODE Astar::escapePathSearch(const rog_map::Vec3f &start_pt, const int flag, rog_map::vec_Vec3f &out_path) {
-        Vec3f tmp;
-        RET_CODE setup_ret = setup(start_pt, tmp, flag, 999);
+        RET_CODE setup_ret = setup(start_pt, start_pt, flag, 999);
         if (setup_ret != SUCCESS) {
             return setup_ret;
         }
@@ -575,6 +763,9 @@ namespace path_search {
             return INIT_ERROR;
         }
 
+        if (md_.horizontal) {
+            local_start_pt.z() = start_pt.z();
+        }
         rog_map::Vec3i start_idx;
         posToGlobalIndex(local_start_pt, start_idx);
 
@@ -635,7 +826,7 @@ namespace path_search {
 
             for (int dx = -1; dx <= 1; dx++)
                 for (int dy = -1; dy <= 1; dy++)
-                    for (int dz = -1; dz <= 1; dz++) {
+                    for (int dz = md_.horizontal ? 0 : -1; dz <= (md_.horizontal ? 0 : 1); dz++) {
                         if (dx == 0 && dy == 0 && dz == 0) {
                             continue;
                         }

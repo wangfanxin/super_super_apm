@@ -174,7 +174,8 @@ bool ESKF::Predict(const IMUData& imu, DynamicState& state_imu, DynamicState& st
   forward_last_imu_ = imu;
 
   new_R.R_ = fw_R_.R_ * g_odom_robo.R_;
-  new_p = fw_R_.R_ * ( - g_odom_robo.R_ * g_odom_robo.t_) + fw_p_;
+  const V3 lever_imu = g_odom_robo.R_ * g_odom_robo.t_;
+  new_p = fw_p_ - fw_R_.R_ * lever_imu;
   state_robot.time = imu.secs;
   state_robot.R = new_R.R_;
   state_robot.p = new_p;
@@ -185,8 +186,10 @@ bool ESKF::Predict(const IMUData& imu, DynamicState& state_imu, DynamicState& st
   /// reference continuous -- with v=0 it instead brakes the reference to a stop, the aircraft overshoots it and
   /// draws a small loop (measured phase4p: 5 loops, all at "command speed 0.00-0.10 m/s while truth 1.0-1.5";
   /// docs/FLIGHT-LOOP-ANALYSIS.md).  v is expressed in the ROBOT frame (REP-105: nav_msgs/Odometry twist).
-  state_robot.v = new_R.R_.transpose() * fw_v_;
-  state_robot.w = gyr;
+  // Translate the IMU-origin velocity to the vehicle origin before expressing
+  // the twist in its child frame, as required by nav_msgs/Odometry.
+  state_robot.v = new_R.R_.transpose() * (fw_v_ - fw_R_.R_ * gyr.cross(lever_imu));
+  state_robot.w = g_odom_robo.R_.transpose() * gyr;
 
   return true;
 }

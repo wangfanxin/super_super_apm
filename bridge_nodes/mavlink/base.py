@@ -69,6 +69,8 @@ class LocalState:
     servos: list = field(default_factory=lambda: [0] * 8)   # SERVO_OUTPUT_RAW, for "is it even trying?"
     last_heartbeat_us: int = 0
     last_position_us: int = 0
+    # Atomically replaced by the receive thread: FCU boot time, local receive time, position, velocity.
+    position_sample: tuple = (0, 0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
     messages: list = field(default_factory=list)     # recent statustext, for the record
 
     def age_us(self, now_us: int) -> int:

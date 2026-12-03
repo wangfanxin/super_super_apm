@@ -56,16 +56,56 @@ namespace super_planner {
     bool
     CorridorGenerator::SearchPolytopeOnPath(const vec_Vec3f &path, PolytopeVec &sfcs,
                                             Vec3f &shifted_start_pt,
-                                            bool cut_first_poly) {
+                                            bool cut_first_poly, bool allow_straight_corridor,
+                                            size_t *last_covered, bool level) {
         // https://whimsical.com/flow-3TASJFwe1dASYYY2xHEmze
         // password: wtr
         //	TimeConsuming t___("SearchPolytopeOnPath");
         sfcs.clear();
+        if (last_covered) {
+            *last_covered = 0;
+        }
         if (path.empty()) {
             return false;
         }
+        const auto overlapDepth = [&](const Polytope &overlap, Vec3f &center) {
+            return level ? findLevelInteriorDist(overlap.GetPlanes(), path.front().z(), center)
+                         : findInteriorDist(overlap.GetPlanes(), center);
+        };
 
-        vector<Line> seed_lines;
+        // A straight, verified guide fits in one existing convex corridor. Keeping
+        // one polynomial removes intermediate knots that would pull it off the line.
+        const Vec3f span = path.back() - path.front();
+        const double length = span.norm();
+        if (allow_straight_corridor && !cut_first_poly && !unknown_as_occ_ && length > seed_line_max_length_) {
+            const Vec3f axis = span / length;
+            const double tolerance = 2.0 * min_overlap_threshold_;
+            double furthest = 0.0;
+            bool follows_line = true;
+            for (const auto &point : path) {
+                const Vec3f delta = point - path.front();
+                const double along = axis.dot(delta);
+                if (along < furthest - tolerance || along > length + tolerance ||
+                    (delta - along * axis).norm() > tolerance) {
+                    follows_line = false;
+                    break;
+                }
+                furthest = std::max(furthest, along);
+            }
+            if (follows_line && map_ptr_->insideLocalMap(path.front()) && map_ptr_->insideLocalMap(path.back()) &&
+                map_ptr_->getInfGridType(path.front()) != GridType::OCCUPIED &&
+                map_ptr_->getInfGridType(path.back()) != GridType::OCCUPIED &&
+                map_ptr_->isLineFree(path.front(), path.back(), true, false)) {
+                Line line{path.front(), path.back()};
+                Polytope straight;
+                if (GeneratePolytopeFromLine(line, straight) &&
+                    straight.PointIsInside(line.first) && straight.PointIsInside(line.second)) {
+                    sfcs.push_back(straight);
+                    return true;
+                }
+            }
+        }
+
         int first_id, second_id;
         Polytope overlap;
         Vec3f interior_pt;
@@ -79,10 +119,15 @@ namespace super_planner {
             first_id++;
         }
 
+        if (first_id == path.size()) {
+            return false;
+        }
         if(first_id!=0){
             shifted_start_pt = path[first_id];
             double dis = (path[first_id] - path[0]).norm() * 1.2;
-            GenerateEmptyPolytope(path[0], dis, temp_poly);
+            if (!GenerateEmptyPolytope(path[0], dis, temp_poly)) {
+                return false;
+            }
             sfcs.emplace_back(temp_poly);
         }
 
@@ -90,7 +135,18 @@ namespace super_planner {
             second_id = first_id;
             for (int j = first_id + 1; j < path.size(); j++) {
                 bool reach_segment = false;
-                if (!map_ptr_->isLineFree(path[first_id], path[j], seed_line_max_length_,
+                if (level && j > first_id + 1) {
+                    const Vec3f span = path[j] - path[first_id];
+                    const double length = span.norm();
+                    for (int k = first_id + 1; k < j && length > 1e-6; ++k) {
+                        if ((path[k] - path[first_id]).cross(span).norm() >
+                            min_overlap_threshold_ * length) {
+                            reach_segment = true;
+                            break;
+                        }
+                    }
+                }
+                if (!reach_segment && !map_ptr_->isLineFree(path[first_id], path[j], seed_line_max_length_,
                                           line_seed_neighbor_list)) {
                     reach_segment = true;
                 }
@@ -108,14 +164,21 @@ namespace super_planner {
                 second_id += 1;
             }
 
-            seed_lines.emplace_back(path[first_id], path[second_id]);
             if ((path[first_id] - path[second_id]).norm() > seed_line_max_length_ * 1.5) {
                 fmt::print("first: {}\n second: {}\n seed line max: {}\n", path[first_id].transpose(),
                            path[second_id].transpose(), seed_line_max_length_);
                 throw std::runtime_error("seed line too long");
                 return false;
             }
-            if (!GeneratePolytopeFromLine(seed_lines.back(), temp_poly)) {
+            Line seed{path[first_id], path[second_id]};
+            bool built = GeneratePolytopeFromLine(seed, temp_poly);
+            if (!built && second_id > first_id + 1) {
+                // The shortcut can graze an obstacle even when the A* edges go around it.
+                second_id = first_id + 1;
+                seed.second = path[second_id];
+                built = GeneratePolytopeFromLine(seed, temp_poly);
+            }
+            if (!built) {
                 cout << YELLOW << " -- [SUPER] GeneratePolytopeFromLine failed." << RESET << endl;
                 return false;
             }
@@ -126,7 +189,7 @@ namespace super_planner {
 
             if (!sfcs.empty()) {
                 overlap = sfcs.back().CrossWith(temp_poly);
-                interior_depth = geometry_utils::findInteriorDist(overlap.GetPlanes(), interior_pt);
+                interior_depth = overlapDepth(overlap, interior_pt);
                 temp_poly.overlap_depth_with_last_one = interior_depth;
                 temp_poly.interior_pt_with_last_one = interior_pt;
                 if (interior_depth < min_overlap_threshold_) {
@@ -135,7 +198,7 @@ namespace super_planner {
                         return false;
                     }
                     overlap = sfcs.back().CrossWith(temp_poly_fix_p);
-                    interior_depth = geometry_utils::findInteriorDist(overlap.GetPlanes(), interior_pt);
+                    interior_depth = overlapDepth(overlap, interior_pt);
                     if (interior_depth <= 0.01) {
                         ros_ptr_->warn(
                                 " -- [SUPER] Cannot find continuous corridor on path, overlap only {}, force return.",
@@ -150,7 +213,7 @@ namespace super_planner {
                     temp_poly_fix_p.interior_pt_with_last_one = interior_pt;
                     sfcs.push_back(temp_poly_fix_p);
                     overlap = sfcs.back().CrossWith(temp_poly);
-                    interior_depth = geometry_utils::findInteriorDist(overlap.GetPlanes(), interior_pt);
+                    interior_depth = overlapDepth(overlap, interior_pt);
                     if (interior_depth <= 0.01) {
                         ros_ptr_->warn(
                                 " -- [SUPER] Cannot find continuous corridor on path, overlap only {}, force return.",
@@ -165,7 +228,7 @@ namespace super_planner {
                     int temp_id = sfcs.size() - 2;
                     if (temp_id > 0) {
                         overlap = sfcs[temp_id].CrossWith(temp_poly);
-                        interior_depth = geometry_utils::findInteriorDist(overlap.GetPlanes(), interior_pt);
+                        interior_depth = overlapDepth(overlap, interior_pt);
                         if (interior_depth > sfcs[temp_id + 1].overlap_depth_with_last_one * 0.25) {
                             temp_poly.overlap_depth_with_last_one = interior_depth;
                             temp_poly.interior_pt_with_last_one = interior_pt;
@@ -176,6 +239,9 @@ namespace super_planner {
             }
 
             sfcs.push_back(temp_poly);
+            if (last_covered) {
+                *last_covered = second_id;
+            }
             if (second_id == path.size() - 1) {
                 break;
             }
@@ -285,6 +351,13 @@ namespace super_planner {
         box_max = pt;
         box_min -= Vec3f(dis, dis, dis);
         box_max += Vec3f(dis, dis, dis);
+        map_ptr_->boundBoxByLocalMap(box_min, box_max);
+        box_min.z() = std::max(box_min.z(), virtual_groud_height_);
+        box_max.z() = std::min(box_max.z(), virtual_ceil_height_);
+        if ((box_min.array() >= box_max.array()).any() ||
+            (pt.array() < box_min.array()).any() || (pt.array() > box_max.array()).any()) {
+            return false;
+        }
         MatD4f planes;
         Eigen::Matrix<double, 6, 4> bd = Eigen::Matrix<double, 6, 4>::Zero();
         bd(0, 0) = 1.0;

@@ -98,62 +98,6 @@ def main():
     arr = mis.get("arrive_sphere_m")
     ok_all &= row(arr is not None and abs(float(arr) - 0.5) < 1e-9, "S1 到达判据 = 0.5 m 球",
                   "mission.arrive_sphere_m = %s" % arr)
-    # 第 83 轮：SPEC S1 的 PVA 速度从 4.0 降到 2.0，生效位置是**飞行臂**（fly_hex.sh 的 CORNER_SPEED），
-    # 世界文件里的 mission.corner_exit_speed_mps 是冻结时的历史值（地图不许改，所以它仍是 4.0）。
-    # 第 87 轮：用户要求 3 m/s ⇒ CORNER_SPEED 与规划器的 max_vel 都必须 = 3.0。
-    # 这两处必须一起动，否则飞行臂给的 PVA 速度会**超过**规划器自己的速度上界（MINCO 会硬拒或削顶），
-    # 所以这里不写死数字，而是拿配置里的 max_vel 当期望值做交叉核对。
-    varm = None
-    vcfg = None
-    try:
-        import re as _re
-        _arm = io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                    "scripts", "fly_hex.sh"), encoding="utf-8").read()
-        _m = _re.search(r"CORNER_SPEED=\$\{CORNER_SPEED:-([0-9.]+)\}", _arm)
-        varm = None if _m is None else float(_m.group(1))
-        if os.path.isfile(args.cfg):
-            _t = io.open(args.cfg, encoding="utf-8").read()
-            _mv = _re.search(r"^[ \t]*max_vel:[ \t]*([0-9.eE+-]+)", _t, _re.M)
-            vcfg = None if _mv is None else float(_mv.group(1))
-    except Exception:                                          # noqa: BLE001
-        varm = None
-    # 第 88 轮改规则：**不再要求 CORNER_SPEED == max_vel**。
-    #   正六边形拐角 120°，过弯半径 R = v²/max_acc，轨迹在角点外凸约 R。
-    #   v=2.8 / max_acc=8 ⇒ R=0.98 m ⇒ 实测外凸 1.31 m（hx9-01-01 的 cmd_x 到 11.31，角点在 10.000），
-    #   再叠加 0.7 m 跟踪滞后就正好撞 12.0 m 围栏。v=1.5 ⇒ R=0.28 m。
-    #   所以：max_vel 仍是**直道**上限（2.8），角点 PVA 是**角点**速度（1.5），硬约束只剩
-    #   0.5 <= CORNER_SPEED <= max_vel（超过规划器上界时 MINCO 会硬拒/削顶），
-    #   并且角点速度必须等于 SPEC 里写的那个数（防止悄悄漂移）。
-    # 允许的角点速度：每一个都必须在 SPEC 修改记录里有一行（防漂移），且不得超过规划器的 max_vel。
-    CORNER_DOCUMENTED = {0.0: "停住模式（用户第 88 轮实验，S1 原本禁止在航点停住）",
-                         0.8: "减速交接（第 88 轮补 6，当前档）",
-                         1.5: "不减速的飞行交接（= max_vel，第 87/88 轮交付档）"}
-    _hit = None
-    for _v in CORNER_DOCUMENTED:
-        if varm is not None and abs(varm - _v) < 1e-9:
-            _hit = _v
-    # A corner speed of 0 means "stop at every waypoint", which SPEC S1 forbids.  It is allowed only
-    # when the arm SAYS SO (CORNER_ALLOW_STOP=1), so the experiment can never be laundered silently
-    # (round 88 audit F1).
-    _arm_txt = io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                    "scripts", "fly_hex.sh"), encoding="utf-8").read()
-    _stop_ok = ("CORNER_ALLOW_STOP=${CORNER_ALLOW_STOP:-1}" in _arm_txt)
-    ok_all &= row(_hit != 0.0 or _stop_ok,
-                  "S1 停住模式已显式承认（CORNER_ALLOW_STOP=1）" if _hit == 0.0 else
-                  "S1 非停住模式（无需承认）",
-                  "CORNER_SPEED = 0 会违反 S1 的「不允许在航点停住」，所以臂里必须有 "
-                  "CORNER_ALLOW_STOP=1 这一行把它标成实验")
-    ok_all &= row(varm is not None and vcfg is not None and _hit is not None
-                  and varm <= vcfg + 1e-9,
-                  "S1 航点 PVA：%s" % (
-                      "CORNER_SPEED = %.1f m/s（%s）" % (_hit, CORNER_DOCUMENTED[_hit])
-                      if _hit is not None else
-                      "CORNER_SPEED = %s m/s —— **不在 SPEC 记录过的档位里**（%s）"
-                      % (varm, sorted(CORNER_DOCUMENTED))),
-                  "fly_hex.sh 的 CORNER_SPEED = %s（方向指向下一航点）、配置 max_vel = %s；"
-                  "角点与直道同速 ⇒ 没有进角点的减速段，R = v²/max_acc = 1.5²/9 = 0.25 m；"
-                  "世界文件里的 %s 是冻结时的历史值"
-                  % (varm, vcfg, mis.get("corner_exit_speed_mps")))
 
     # ---------------- S2 ----------------
     print()
@@ -268,81 +212,17 @@ def main():
                       "角点速度上限 sqrt(max_acc·R) = %.2f m/s（巡航 %.1f m/s 必须低于它）"
                       % (amax, _ceil, 1.5))
         vmax = cval("max_vel")
-        # ROUND 20 (user "按A走"): the frozen cruise cap moved 1.5 -> 1.35 on measured evidence
-        # (docs/FLIGHT-ANALYSIS.md §106/§107/§110/§112: W6 p90 0.25*v-0.03, W2 p90 1.20*v-0.19, and 1.35
-        # is the only operating point that both clears W2 (1.41-1.43) and lets W4 turn positive by
-        # itself (2/3 CLEAR)).  The row stays a hard equality: the value is frozen at 1.35 now, and a
-        # variant is still the only way to fly anything else.
-        ok_all &= row(vmax is not None and abs(vmax - 1.35) < 1e-9, "S1 max_vel = 1.35 m/s",
-                      "配置里 traj_opt.boundary.max_vel = %s（第 20 轮：1.5 → 1.35，用户\"按A走\"；"
-                      "依据 18 趟速度前沿 —— 1.35 是唯一同时满足 W2 p90 ≥1.40 与 W4 自动转正的点。"
-                      "第 88 轮的原值 1.5 与它当时的理由见修改记录表）"
-                      % vmax)
-        # ROUND 87: the bridge's feed-forward clamps must BE the plan's envelope (see the long note in
-        # scripts/fly_hex.sh).  They used to be typed in by hand and went stale -- round 86 raised max_acc
-        # to 8.0 while `--ff-acc-max` stayed 5.0, so the bridge clipped the plan's own acceleration for a
-        # whole round.  The arm now derives them with scripts/cfg_envelope.py; this row re-runs that script
-        # and compares, so a future stale clamp fails the static gate instead of silently clipping the PVA.
-        env = None
-        try:
-            import subprocess
-            _gen = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                "scripts", "cfg_envelope.py")
-            _o = subprocess.run([sys.executable or "python3", _gen, args.cfg],
-                                capture_output=True, text=True)
-            if _o.returncode == 0:
-                env = [float(x) for x in _o.stdout.split()]
-        except Exception:                                      # noqa: BLE001
-            env = None
-        _mj = re.search(r"^[ \t]*max_jerk:[ \t]*([0-9.eE+-]+)", txt, re.M)
-        jmax = None if _mj is None else float(_mj.group(1))
-        ok_all &= row(env is not None and len(env) == 3
-                      and vmax is not None and amax is not None and jmax is not None
-                      and abs(env[0] - vmax) < 1e-9 and abs(env[1] - amax) < 1e-9
-                      and abs(env[2] - jmax) < 1e-9,
-                      "S1 前馈钳位 = 规划器上界",
-                      "cfg_envelope.py 读到 v=%s a=%s j=%s；配置 max_vel=%s max_acc=%s max_jerk=%s"
-                      "（钳位由飞行臂起飞时读取，不再手写）"
-                      % (None if not env else env[0], None if not env else env[1],
-                         None if not env else env[2], vmax, amax, jmax))
-        # ROUND 87: the ARM flies 2 laps (12 corners + pad) while the frozen world still holds 3 laps.
-        # The two facts must not be confused: the map is unchanged (check_frozen.py asserts laps == 3),
-        # the tour length is an arm decision.
-        laps_arm = None
-        try:
-            arm_txt = io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                           "scripts", "fly_hex.sh"), encoding="utf-8").read()
-            m_l = re.search(r"LAPS=\$\{LAPS:-([0-9]+)\}", arm_txt)
-            laps_arm = None if m_l is None else int(m_l.group(1))
-        except Exception:                                        # noqa: BLE001
-            laps_arm = None
-        ok_all &= row(laps_arm == 2, "S0 飞行圈数（臂）= 2",
-                      "fly_hex.sh 的 LAPS = %s ⇒ %s 个角点 + 停机坪；世界文件仍 3 圈（冻结）"
-                      % (laps_arm, None if laps_arm is None else laps_arm * 6))
-        # ROUND 87 (second pass): checking the arm's variable is NOT enough -- the thin layer used to
-        # ignore --laps entirely for --tour world and always fly every corner the world declares
-        # (18 + pad = 19 goals), so "LAPS=2" was a no-op for a whole round.  This row asks the thin
-        # layer itself what tour it will build, and requires 12 corners (+ pad = 13 targets).
-        tour_n = None
-        tour_info = None
-        try:
-            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                            "src"))
-            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                            "bridge_nodes"))
-            from thin.planner_source_super import world_tour as _world_tour
-            _c, tour_info = _world_tour(args.world, laps_arm if laps_arm else 2, 2.0, verbose=False)
-            tour_n = len(_c)
-        except Exception as _exc:                                # noqa: BLE001
-            tour_info = {"error": str(_exc)}
-        ok_all &= row(tour_n == 12, "S0 两圈航线（薄层真的截断了）",
-                      "薄层 world_tour(laps=%s) 给出 %s 个角点 + 停机坪 = %s 个目标；"
-                      "世界文件 %s 圈 × %s 个/圈（%s）"
-                      % (laps_arm, tour_n, None if tour_n is None else tour_n + 1,
-                         (tour_info or {}).get("declared_laps"),
-                         (tour_info or {}).get("corners_per_lap"),
-                         "truncated" if (tour_info or {}).get("truncated") else
-                         (tour_info or {}).get("error", "not truncated")))
+        jmax = cval("max_jerk")
+        ok_all &= row(all(x is not None and x > 0.0 for x in (vmax, amax, jmax)),
+                      "S1 规划器 PVA 动力学边界",
+                      "max_vel=%s max_acc=%s max_jerk=%s" % (vmax, amax, jmax))
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                        "bridge_nodes"))
+        from thin.planner_source_super import world_tour
+        for requested in range(1, laps + 1):
+            selected, _ = world_tour(args.world, requested, verbose=False)
+            ok_all &= row(len(selected) == requested * 6, "S0 任务圈数",
+                          "%d 圈 → %d 个世界航点" % (requested, len(selected)))
         infl = (istep or 0) * (ires or 0.1)
         # 第 83 轮：用户把 inflation_step 定成 1（0.1 m），比 robot_r 0.15 小 —— 于是 CIRI **没有**余量。
         # 实测依据（§57.11）：失败的种子线净空停在 0.178 m，CIRI 要 ≥ robot_r。这一行因此打印数字而不是

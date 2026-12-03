@@ -8,6 +8,7 @@
 #include <iostream>
 #include <cassert>
 #include <filesystem>
+#include <optional>
 
 #include <pcl/io/pcd_io.h>
 #include <pcl/common/transforms.h>
@@ -70,6 +71,7 @@ protected:
   int frame_num_ = 0;
   BASIC::SE3 sys_init_pose_;
   BASIC::SE3 last_pose_;
+  std::optional<double> floor_z_;
 
   std::size_t effect_knn_num_ = 0;
   BASIC::VV3 points_world_v3_, points_body_v3_;

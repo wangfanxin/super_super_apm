@@ -56,6 +56,8 @@ namespace super_planner {
         /// Start the rest-to-rest plan (PlanFromRest) from the MEASURED velocity
         /// instead of zero.  See super_planner.cpp's generateExpTraj comment.
         bool hot_start_en;
+        bool fixed_goal_altitude;
+        bool stop_at_trajectory_end;
         /// WHTF-HOTRATIO (patch 22, 2026-11-27): fraction of max_vel used to cap the injected start
         /// velocity.  0.6 (historical) makes every new trajectory start at 0.81 m/s at 1.35 max_vel,
         /// so the corner can never carry >=1 m/s no matter what the governor asks.
@@ -70,11 +72,8 @@ namespace super_planner {
         double resolution;
         double planning_horizon;
         double receding_dis;
-        /// WHTF-TRAJ-CLEARANCE (2026-11-28): post-plan check of the committed trajectory against the
-        /// planner's OWN INFLATED map.  The Q2 analysis showed the committed trajectory can pass
-        /// 3-7 cm from a trunk even with robot_r=0.10 (CIRI/SFC does not always honour robot_r along the
-        /// whole path), so plans that graze the inflation shell are rejected / logged here.
-        /// 0 = off, 1 = log only, 2 = reject the plan (keep the old committed trajectory).
+        /// 0 = off, 1 = audit the full candidate against the inflated A* map.
+        /// 2 = audit and enforce the CIRI body footprint on the new polynomial.
         int traj_clearance_check_mode;
         /// WHTF-PERCEPTION-SLOW (2026-11-29): if >0, a guide that crosses UNKNOWN space is optimised with this
         /// max velocity cap (m/s) instead of the normal max_vel, to buy perception time.
@@ -85,6 +84,7 @@ namespace super_planner {
         double debug_audit_period_s;
         double perception_unknown_ratio;
         double traj_clearance_dt;
+        double emergency_max_jerk;
         /// WHTF-PVA-TAIL (patch 15): length (m) of a straight run-out appended past a PVA goal along the
         /// goal's terminal velocity, so the trajectory does not END on the corner.  0 = historical behaviour.
         double pva_tail_len;
@@ -126,16 +126,22 @@ namespace super_planner {
         int mpc_horizon{};
 
         double yaw_dot_max;
+        bool yaw_tangent_tracking;
         // Yaw mode: 1 heading to velocity, 2 heading to goal
         int yaw_mode = YAW_TO_VEL;
 
         rog_map::vec_E<rog_map::Vec3i> seed_line_neighbour;
-
+        struct BodySampleCell {
+            rog_map::Vec3i index;
+            rog_map::Vec3f displacement;
+        };
+        rog_map::vec_E<BodySampleCell> body_sample_cells;
 
         Config() = default;
         Config(const std::string & cfg_path) {
             yaml_loader::YamlLoader loader(cfg_path);
             exp_traj_cfg = traj_opt::Config(cfg_path, "exp_traj");
+            loader.LoadParam("super_planner/emergency_max_jerk", emergency_max_jerk, exp_traj_cfg.max_jerk);
             back_traj_cfg = traj_opt::Config(cfg_path, "backup_traj");
             loader.LoadParam("super_planner/print_log", print_log, false);
             loader.LoadParam("super_planner/detailed_log_en", detailed_log_en, false);
@@ -145,6 +151,8 @@ namespace super_planner {
             loader.LoadParam("super_planner/goal_yaw_en", goal_yaw_en, false);
             loader.LoadParam("super_planner/goal_pva_en", goal_pva_en, false);
             loader.LoadParam("super_planner/hot_start_en", hot_start_en, false);
+            loader.LoadParam("super_planner/fixed_goal_altitude", fixed_goal_altitude, false);
+            loader.LoadParam("super_planner/stop_at_trajectory_end", stop_at_trajectory_end, false);
             loader.LoadParam("super_planner/hot_start_vel_ratio", hot_start_vel_ratio, 0.6);
             loader.LoadParam("super_planner/general_bc_en", general_bc_en, false);
             loader.LoadParam("super_planner/visual_process", visual_process, false);
@@ -176,6 +184,7 @@ namespace super_planner {
             loader.LoadParam("super_planner/yaw_mode", yaw_mode, 1);
             loader.LoadParam("super_planner/mpc_horizon", mpc_horizon, 1);
             loader.LoadParam("super_planner/yaw_dot_max", yaw_dot_max, 3.14);
+            loader.LoadParam("super_planner/yaw_tangent_tracking", yaw_tangent_tracking, false);
 
             loader.LoadParam("rog_map/resolution", resolution, 0.01, true);
 
@@ -187,6 +196,13 @@ namespace super_planner {
                     for (int z = -step; z <= step; z++) {
                         if (x * x + y * y + z * z <= step * step) {
                             seed_line_neighbour.push_back({x, y, z});
+                        }
+                        const rog_map::Vec3i index(x, y, z);
+                        const rog_map::Vec3f displacement = resolution * index.cast<double>();
+                        // The query point can be anywhere inside its containing voxel.
+                        const auto nearest = (displacement.array().abs() - 0.5 * resolution).max(0.0);
+                        if (nearest.square().sum() <= robot_r * robot_r) {
+                            body_sample_cells.push_back({index, displacement});
                         }
                     }
                 }

@@ -27,6 +27,11 @@ using namespace geometry_utils;
 namespace traj_opt {
     using namespace color_text;
     void YawTrajOpt::getYawTimeAllocation(const double &duration, VecDf &times) const {
+        if (tangent_tracking_) {
+            const int segments = std::max(1, static_cast<int>(std::ceil(duration / 0.30)));
+            times = VecDf::Constant(segments, duration / segments);
+            return;
+        }
         double interp_dt = M_PI / yaw_dot_max_;
         if (duration < interp_dt * 2) {
             /// if the duration less than 2 interp, then no waypoint need.
@@ -50,13 +55,38 @@ namespace traj_opt {
         }
     }
 
-    void YawTrajOpt::getYawWaypointAllocation(const Vec4f &init_state, Vec4f &goal_state, VecDf &way_pts, VecDf &times,
-                                              const Trajectory &pos_traj) {
+    void YawTrajOpt::getYawWaypointAllocation(const Vec4f &init_state, Vec4f &goal_state, VecDf &way_pts,
+                                              const VecDf &times, const Trajectory &pos_traj) const {
         double eval_t = 0;
         vec_Vec3f debug1, debug2;
         double last_yaw = init_state(0);
         way_pts.resize(times.size() - 1);
         const double pos_traj_duration = pos_traj.getTotalDuration();
+        if (tangent_tracking_) {
+            for (Eigen::Index i = 0; i < times.size(); ++i) {
+                eval_t += times(i);
+                // Lead the yaw actuator on bends and ignore the ill-defined course near rest.
+                const double sample = std::min(eval_t + 0.20, pos_traj_duration - std::min(0.20, eval_t));
+                const Vec3f velocity = pos_traj.getVel(std::max(0.0, sample));
+                const bool last = i == times.size() - 1;
+                double desired = last && !free_goal_ ? goal_state(0) : last_yaw;
+                if ((!last || free_goal_) && velocity.head<2>().norm() >= 0.18) {
+                    desired = std::atan2(velocity.y(), velocity.x());
+                }
+                normalizeNextYaw(last_yaw, desired);
+                if (!last || free_goal_) {
+                    const double increment = 0.65 * yaw_dot_max_ * times(i);
+                    desired = std::clamp(desired, last_yaw - increment, last_yaw + increment);
+                }
+                if (last) {
+                    goal_state(0) = desired;
+                } else {
+                    way_pts(i) = desired;
+                }
+                last_yaw = desired;
+            }
+            return;
+        }
         for (long int i = 0; i < times.size() - 1; i++) {
             eval_t += times(i);
             double cur_yaw;
@@ -96,7 +126,8 @@ namespace traj_opt {
 //            cout << times.transpose() << endl;
     }
 
-    YawTrajOpt::YawTrajOpt(const double &_yaw_dot_max) : yaw_dot_max_(_yaw_dot_max) {
+    YawTrajOpt::YawTrajOpt(double yaw_dot_max, bool tangent_tracking)
+        : yaw_dot_max_(yaw_dot_max), tangent_tracking_(tangent_tracking) {
     }
 
     bool YawTrajOpt::optimize(const Vec4f &istate_in,
@@ -113,7 +144,7 @@ namespace traj_opt {
         if (free_start) {
             Vec3f pt_i = pos_traj.getPos(0);
 
-            double t_g = pos_traj_dur > 0.5 > 0 ? 0.5 : pos_traj_dur;
+            double t_g = std::min(pos_traj_dur, 0.5);
             Vec3f pt_g = pos_traj.getPos(t_g);
             Vec3f dir = pt_g - pt_i;
             while (dir.norm() < 0.5 && t_g < pos_traj_dur) {
@@ -123,7 +154,7 @@ namespace traj_opt {
             }
             init_state(0) = atan2(dir.y(), dir.x());
         }
-        if (free_goal_) {
+        if (free_goal_ && !tangent_tracking_) {
             Vec3f pt_g = pos_traj.getPos(pos_traj_dur);
             double t_i = pos_traj_dur - 0.5 > 0 ? pos_traj_dur - 0.5 : 0;
             Vec3f pt_i = pos_traj.getPos(t_i);

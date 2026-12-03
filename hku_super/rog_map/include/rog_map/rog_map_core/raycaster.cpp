@@ -182,9 +182,15 @@ namespace rog_map {
                 return false;
             }
 
-            // compute firest bound point
-            if (t_to_bound_x_ < t_to_bound_y_) {
-                if (t_to_bound_x_ < t_to_bound_z_) {
+            // At a boundary the next crossing can tie the endpoint distance.
+            // An axis already at its target must not step past it while the
+            // remaining axes are still entering their endpoint cells.
+            const double finished = std::numeric_limits<double>::infinity();
+            const double tx = cur_ray_pt_id_x_ == end_x_i_ ? finished : t_to_bound_x_;
+            const double ty = cur_ray_pt_id_y_ == end_y_i_ ? finished : t_to_bound_y_;
+            const double tz = cur_ray_pt_id_z_ == end_z_i_ ? finished : t_to_bound_z_;
+            if (tx < ty) {
+                if (tx < tz) {
 //                        std::cout << "Expand X" << std::endl;
                     cur_ray_pt_id_x_ += expand_dir_x_;
                     t_to_bound_x_ += t_when_step_x_;
@@ -194,7 +200,7 @@ namespace rog_map {
                     t_to_bound_z_ += t_when_step_z_;
                 }
             } else {
-                if (t_to_bound_y_ < t_to_bound_z_) {
+                if (ty < tz) {
 //                        std::cout << "Expand Y" << std::endl;
                     cur_ray_pt_id_y_ += expand_dir_y_;
                     t_to_bound_y_ += t_when_step_y_;

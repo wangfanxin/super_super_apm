@@ -15,9 +15,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, os.path.join(ROOT, "bridge_nodes"))
 
-from ros.planner_source_super import world_tour  # noqa: E402
+from thin.planner_source_super import world_tour  # noqa: E402
 
-WORLD = os.path.join(ROOT, "worlds", "forest_hex12.yaml")
+WORLD = os.path.join(ROOT, "sim", "worlds", "forest_hex12.yaml")
 
 
 def main():

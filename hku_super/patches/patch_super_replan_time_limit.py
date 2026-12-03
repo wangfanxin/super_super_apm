@@ -30,8 +30,8 @@ inside one leg.
 The patch
 ---------
 Add `super_planner/replan_time_limit` (default 0.35 s) and compare against THAT in both places.
-`replan_forward_dt` keeps its trajectory-time meaning; nothing else changes.  A late plan is still a
-usable plan at 10 Hz -- patch 9 keeps publishing the committed trajectory while the optimizer runs.
+`replan_forward_dt` is trajectory lookahead. The current bundled planner also checks the splice
+deadline before changing the committed trajectory. An overrun leaves the old trajectory active.
 
 Usage
 -----
@@ -132,6 +132,14 @@ EDITS = [
 MARKER = "WHTF-REPLAN-TIME-LIMIT"
 
 
+def has_current_commit_check(text):
+    return all(token in text for token in (
+        "const auto can_commit = [&]() {",
+        "if (replan_dt > cfg_.replan_time_limit)",
+        "if (ros_ptr_->getSimTime() >= splice_wt)",
+    ))
+
+
 def md5(path):
     return hashlib.md5(open(path, "rb").read()).hexdigest()
 
@@ -145,7 +153,8 @@ def inspect(root):
             problems.append("missing %s" % p)
             continue
         txt = open(p).read()
-        has_new, has_old = new in txt, old in txt
+        has_new = new in txt or (old == CPP_OLD_1 and has_current_commit_check(txt))
+        has_old = old in txt
         if has_new and not has_old:
             done += 1
         elif has_old and not has_new:
@@ -156,10 +165,19 @@ def inspect(root):
 
 
 def apply(root, revert=False):
+    core_path = os.path.join(root, "src/super_core/super_planner.cpp")
+    current_commit_check = has_current_commit_check(open(core_path).read())
+    if revert and current_commit_check:
+        print("  The bundled planner includes a splice-deadline check. Use Git to revert it.",
+              file=sys.stderr)
+        return 1
     for rel, old, new in EDITS:
         p = os.path.join(root, rel)
         txt = open(p).read()
         src, dst = (new, old) if revert else (old, new)
+        if old == CPP_OLD_1 and current_commit_check:
+            print("  already patched: %s" % rel)
+            continue
         if dst in txt and src not in txt:
             print("  already %s: %s" % ("reverted" if revert else "patched", rel))
             continue

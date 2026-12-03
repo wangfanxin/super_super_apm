@@ -6,23 +6,59 @@
 
 - 纯 SITL 仿真，不飞真机；一套命令从零部署到飞完并出图。
 - 图纸与参数全部在仓库内，**没有隐藏的外部依赖**（ArduPilot 源码按 `PINS.env` 的 commit 由脚本拉取）。
-- 当前交付：**2 m/s PVA 版本**（见下）；历史 1.35 m/s 基线同样可跑。
+- 三张回归图共用滚动地图和 2 m/s PVA 规划配置。薄层派发航点并转发 SUPER 的 PVA，ArduPilot GUIDED 负责闭环跟踪。
+
+## WSL 建置和回归
+
+使用 Ubuntu 22.04 / ROS 2 Humble 或 Ubuntu 24.04 / ROS 2 Jazzy。装好 ROS 2 的 PCL 包、`libpcl-dev`、`libyaml-cpp-dev`、`libgoogle-glog-dev`、`libgflags-dev`、`libdw-dev` 和 `requirements.txt` 后，在仓库根目录运行：
+
+```bash
+bash setup/fetch_ardupilot.sh --build
+make build
+make verify
+make fly WORLD=corridor8x100.yaml TAG=straight
+LEG_TIMEOUT_S=105 TIMEOUT_S=240 make fly WORLD=corridor8x100_dense_narrow.yaml TAG=straight-dense
+LEG_TIMEOUT_S=50 FINAL_ARRIVE_M=0.25 make fly WORLD=corridor8x100_features.yaml TAG=straight-features
+make fly WORLD=forest_hex20_dense.yaml TAG=hex
+make fly WORLD=forest_rect14x10_dense.yaml TAG=rect
+```
+
+直道任务从 `(0, 2, 2)` 到 `(0, 102, 2)`，中途没有补点。默认六边形和矩形在起飞点和角点保护区之外的每个 1 m 格子内随机放一根柱，共 513 根和 531 根。生成器按指定种子放置，A* 根据在线 LiDAR 地图搜索绕行。原清空航线版本 `forest_hex20_route.yaml` 与冻结地图 `forest_hex12.yaml` 保留用于对照。每趟保存 `world_used.yaml`，并在 `figures/index.html` 写全套图。航迹图和膨胀图同时绘出已下发的 SUPER PVA、实飞真值和名义航点直连。机头图对比实际下发航向、真值机头和地速方向。评分使用实际下发航点、真值和 wire 录制，并列出被障碍物阻断的航点直连。
+
+默认飞行入口使用 1.63 kg、250 mm 对角轴距的 X 型仿真机体，每趟将实际加载的模型保存为 `airframe_model.json`。模拟 LiDAR/IMU 使用 SITL 模型时钟和局部位置，评分还独立核对机载 DataFlash 的 `SIM2`。旧 1.00 kg 机体可通过 `SITL_MODEL="x:$PWD/sim/models/quad_1kg_250mm.json"` 显式选用。
+
+使用其他随机布局时可生成带种子的独立地图。
+
+```bash
+python3 scripts/make_validation_worlds.py --world forest_hex20_dense.yaml --seed 42
+make fly WORLD=forest_hex20_dense_seed42.yaml TAG=hex42
+```
+
+ArduPilot 的 EKF 默认使用 LIO 的三维位置和速度。`EK3_OGN_HGT_MASK=4` 将飞控对外的本地高度与外部导航原点对齐。薄层用 LIO 判定到点，并将 SUPER 生成的轨迹航向转换到飞控的 NED 坐标系。SITL 先静止采集至少 3 s IMU，用两帧一致的地面观测找平。`lio.kf.track_level_floor` 在巡航时把匹配通过的地面观测加入同一个滤波器，持续约束俯仰、横滚和高度。斜坡或未知地面可关闭两个地面选项。定位、规划与飞行跟踪使用传感器估计，仿真真值用于传感器生成、独立监护与离线验收。
+
+默认 SUPER 以巡航航点的高度生成水平 A* 路径及 MINCO 轨迹，标准航线的高度为 2.00 m。A* 使用 0.10 m 粗栅格膨胀（沿六个轴向各一格），候选轨迹另有 0.25 m 机体净空复验。周期重规划在上一条轨迹上拼接，机头沿短时前视的轨迹切向。对连通的过点目标，MINCO 使用任务请求的位置、速度、加速度作为航点边界条件。提交轨迹时，规划器在该航点后接一段通过净空检查的制动轨迹，让接续计划延迟时仍有路可停。局部前缀可能停在航点之前，任务继续等候下一次重规划。末点请求零速度、零加速度，进入末点到达门限即交接 LAND。
+
+ROG-Map 直接读取 Super-LIO 发布的 `/lio/cloud_world`。默认每帧使用密集去畸变点云，LIO 自身匹配使用 0.20 m 体素下采样。ROG-Map 以 0.05 m 分辨率记录端点命中和射线经过的自由空间。2 m/s 配置在制动距离内的未观测采样占比超过 80% 或侧向余量不足时，把当次规划的速度上限设为 0.90 m/s。
+
+`make fly WORLD=corridor8x100_dense.yaml` 运行 100 m 密集柱林避障，`WORLD=corridor8x100.yaml` 测开放中心线，`WORLD=corridor8x100_features.yaml` 以相同柱位测分段柱对照。避障地图的柱体从地面开始每 0.50 m 改变矩形截面。气压计对照可用 `ALT_MODE=baro` 启动。
+
+`WORLD=corridor8x100_dense_narrow.yaml` 使用窄柱对照图。两张密林直道保留相同的 824 根柱子、柱位、朝向、分段和航点净空。可用 `python3 scripts/make_validation_worlds.py --world corridor8x100_dense.yaml --narrow-pillars` 重建这个每边减小 0.05 m 的版本。`make fly` 用 0.225 m 旋翼包络评估真值净空，并用同一口径标注飞行图。
 
 > 第一次使用请直接看 **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)**；
 > 文档总目录在 **[docs/README.md](docs/README.md)**。
 
 ---
 
-## 1. 当前交付状态（2026-12-02）
+## 1. 重构前的 2 m/s 基线（2026-12-02）
 
 | 项 | 状态 |
 |---|---|
 | 主地图 | **冻结 SPEC** `sim/worlds/forest_hex12.yaml`：半径 10 m 六边形、6 角点 × 3 圈、522 根 1 m 柱距的柱子、飞行高度 2.0 m。**不允许改**（`scripts/check_frozen.py` 校验） |
-| 交付速度 | **2.0 m/s（PVA）**：参考走 GUIDED Pos+Vel+Accel（MAVLink type_mask 0x0C00），桥接层 `--fields posvelacc`，薄层发布一致的 p/v/a |
+| 交付速度 | **2.0 m/s（PVA）**：GUIDED Pos+Vel+Accel 和 yaw（MAVLink type_mask `0x0800`） |
 | 交付证据（两对，15 行验收全过、W4 CLEAR） | `pva16-01/02`、`pva25-01/02`：truth-plan p90 **0.24–0.30 m**、tracking p90 **0.20–0.22 m**、localization p90 **0.09–0.12 m**、巡航 p90 2.16–2.18 m/s、F1 dv 违规 0、rest2rest 0、nav age p99 33–35 ms |
 | 全套图 | [`docs/evidence/hex-2ms-delivery/`](docs/evidence/hex-2ms-delivery/)（每趟 13 张 + contact sheet + INDEX） |
 | 已知限制 | 2 m/s 下贴柱余量只有 ±0.03–0.08 m，复验趟可能轻微擦碰（W4 −0.05 级）；Q2 保守机身半径仍 −0.02…−0.07 m。根治方向：MPPI/姿态级外环 |
-| 1.35 m/s 基线 | 仍可用（`setup/run_hex.sh` 默认臂），见 [docs/internal/](docs/internal/) 的历史记录 |
+| 1.35 m/s 基线 | 配方和测量结果见 [docs/internal/](docs/internal/) |
 | 走廊 5×50 m 诊断图 | `sim/worlds/corridor5x50.yaml` 已能完整飞行（`corrA` 对），但**属于诊断实验、不是交付版本**，现状见 [docs/WORLDS.md](docs/WORLDS.md) |
 
 ## 2. 系统架构
@@ -34,14 +70,14 @@
  (冻结 SPEC)     │        │  (10 Hz LiDAR, 200 Hz IMU)        │           /lio/cloud_world     │
                  │        │                                  ▼                              │
                  │        │                         bridge_nodes/thin/planner_source_super.py│
-                 │        │                         (任务 pacer + 参考整形 + PVA 一致性)     │
+                 │        │                         (航点推进 + SUPER PVA 转发)               │
                  │        │                                  │ /plan/cmd (pos,vel,acc,yaw)    │
                  │        │                                  ▼                              │
                  │        │                         bridge_nodes/mavlink/bridge_node.py      │
                  │        │                         (MAVLink 中继 + supervisor 安全监护)      │
                  │        │                                  │ SET_POSITION_TARGET_LOCAL_NED │
-                 │        │                                  ▼ type_mask 0x0C00              │
-                 │  SITL (ArduPilot copter, models/quad_1kg_250mm.json) ◄── 飞控参数 .parm    │
+                 │        │                                  ▼ type_mask 0x0800              │
+                 │  SITL (ArduPilot copter, 1.63 kg / 250 mm) ◄── 飞控参数 .parm    │
                  │        │                                                                   │
                  │        └──真值(tap.csv)/飞控日志/规划日志────────────► 录制: .runs/missionA-*│
                  │                                                                             │
@@ -56,7 +92,7 @@
 
 | 路径 | 内容 |
 |---|---|
-| `bridge_nodes/` | **本项目的薄层**：任务 pacer / 参考整形 / PVA 一致性；MAVLink 桥 + supervisor；公共库 |
+| `bridge_nodes/` | 航点推进和参考转发、MAVLink 桥、supervisor、公共库 |
 | `hku_super/` | 规划器 SUPER 源码（`super_planner`、`rog_map`、`mission_planner`）、运行配置 `config/`、补丁 `patches/` |
 | `slam/` | Super-LIO（LiDAR-inertial 里程计）与 livox 驱动/消息 |
 | `sim/` | 世界文件 `worlds/`、雷达/IMU 仿真 `src/`、机体模型 `models/`、冻结检查基准 `frozen/` |
@@ -81,7 +117,7 @@
   真值来自 SITL 的 `SIM_STATE`（`sim/src/sim_state_recv.py` 写每趟的 `tap.csv`）。仓库另附 legacy UDP-tap 补丁，
   只用于历史校验（`TRUTH_SRC=tap`），见 [docs/TRUTH-TAP.md](docs/TRUTH-TAP.md)。
 
-## 5. 快速开始（从零到飞完交付并出图）
+## 5. 快速开始（从零到飞完并验收）
 
 ```bash
 git clone <this-repo> super_super_apm && cd super_super_apm
@@ -100,12 +136,11 @@ bash scripts/check_static.sh
 # 4) 检查环境是否完整（推荐）
 bash scripts/verify_install.sh
 
-# 5) 飞 2 趟 2 m/s PVA 交付版本（约 8 分钟；主机必须保持静默）
-make demo            # = TAG=demo 的两趟；产物在 .runs/missionA-demo-01-01 等
+# 5) 飞两趟六边形 SITL
+make demo            # 同一六边形图飞两趟；产物在 $LIO_LOGS/missionA-demo-01-01 等
 
-# 6) 验收 + 全套图
-python3 scripts/accept.py --run .runs/missionA-demo-01-01 --world sim/worlds/forest_hex12.yaml --alt 2.0
-python3 scripts/make_contact_sheet.py --tag demo-01-01 --out /tmp/demo-sheet.png
+# 6) 复算验收
+python3 scripts/score_sitl.py --run "$LIO_LOGS/missionA-demo-01-01" --world sim/worlds/forest_hex20_dense.yaml
 ```
 
 飞行期间**不要**在 Windows 侧做重负载操作：WSL VM 被抢占 1–2 s 就会让 H6（LiDAR 实时性）失效，

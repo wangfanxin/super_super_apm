@@ -82,6 +82,7 @@ void ExpTrajOpt::constraintsFunctional(const VecDf &T,
     const auto &weightAtt = penaltyWeights[4];
     const auto &weightOmg = penaltyWeights[5];
     const auto &weightAccThr = penaltyWeights[6];
+    const auto &weightCenter = penaltyWeights[7];
 
     const auto &piece_num = T.size();
 
@@ -131,6 +132,13 @@ void ExpTrajOpt::constraintsFunctional(const VecDf &T,
                     if (gcopter::smoothedL1(violaPos, smoothFactor, violaPosPena, violaPosPenaD)) {
                         gradPos += weightPos * violaPosPenaD * outerNormal;
                         tmp_cost += weightPos * violaPosPena;
+                    }
+                    // Prefer slack inside the existing corridor. This is a cost
+                    // only. The feasibility test still uses the original plane.
+                    const double center_error = violaPos + 0.15;
+                    if (weightCenter > 0.0 && center_error > 0.0) {
+                        gradPos += 2.0 * weightCenter * center_error * outerNormal;
+                        tmp_cost += weightCenter * center_error * center_error;
                     }
                 }
             }
@@ -295,6 +303,10 @@ double ExpTrajOpt::costFunctional(void *ptr,
         }
     }
 
+    if (obj.fixed_altitude) {
+        points.row(2).setConstant(obj.tailPVAJ(2, 0));
+    }
+
     /* 3) Compute the energy const and gradient */
     double cost{0};
     obj.minco.setParameters(points, times);
@@ -330,8 +342,10 @@ double ExpTrajOpt::costFunctional(void *ptr,
     gcopter::propagateGradientTToTau(tau, gradByTimes, gradTau);
     switch (pos_constraint_type) {
         case 1: {
-            MatDf gp = gradByPoints;
-            gradXi = Eigen::Map<VecDf>(gp.data(), gp.size());
+            if (obj.fixed_altitude) {
+                gradByPoints.row(2).setZero();
+            }
+            gradXi = Eigen::Map<VecDf>(gradByPoints.data(), gradByPoints.size());
             break;
         }
         default: {
@@ -417,6 +431,8 @@ bool ExpTrajOpt::processCorridorWithGuideTraj() {
     opt_vars.waypoint_attractor.resize(3, sizeCorridor);
     opt_vars.hOverlapPolytopes.resize(sizeCorridor);
     opt_vars.waypoint_attractor_dead_d.resize(sizeCorridor);
+    VecDf level_stamps = VecDf::Zero(sizeCorridor + 2);
+    level_stamps[sizeCorridor + 1] = opt_vars.guide_t.back();
     // * 2) Process the corridor
     for (int i = 0; i < sizeCorridor; i++) {
         // * 2.1) Get current vertex
@@ -451,12 +467,64 @@ bool ExpTrajOpt::processCorridorWithGuideTraj() {
             return false;
         }
         geometry_utils::enumerateVs(curIH, interior, curIV);
+        if (curIV.cols() == 0) {
+            return false;
+        }
         const double test_sum = curIV.sum();
         if (std::isnan(test_sum) || std::isinf(test_sum)) {
             return false;
         }
         opt_vars.waypoint_attractor.col(i) = interior;
         opt_vars.waypoint_attractor_dead_d(i) = dis;
+        if (opt_vars.fixed_altitude) {
+            // Preserve any feasible guide crossing. An off-axis 3D overlap center
+            // can pull a level trajectory sideways even through a clear aisle.
+            double best_distance = std::numeric_limits<double>::infinity();
+            Vec3f target;
+            const double depth = geometry_utils::findLevelInteriorDist(curIH, opt_vars.tailPVAJ(2, 0), target);
+            if (depth <= 0.0) {
+                return false;
+            }
+            opt_vars.waypoint_attractor.col(i) = target;
+            opt_vars.waypoint_attractor_dead_d(i) = 0.5 * depth;
+            for (size_t j = 1; j < opt_vars.guide_path.size(); ++j) {
+                const Vec3f &start = opt_vars.guide_path[j - 1];
+                const Vec3f segment = opt_vars.guide_path[j] - start;
+                const double t0 = opt_vars.guide_t[j - 1];
+                const double dt = opt_vars.guide_t[j] - t0;
+                if (segment.squaredNorm() < 1e-8 || dt <= 0.0 || t0 + dt <= level_stamps[i]) {
+                    continue;
+                }
+                double lo = std::max(0.0, (level_stamps[i] - t0) / dt), hi = 1.0;
+                for (Eigen::Index k = 0; k < curIH.rows() && lo <= hi; ++k) {
+                    const auto normal = curIH.row(k).head<3>();
+                    const double value = normal.dot(start) + curIH(k, 3);
+                    const double slope = normal.dot(segment);
+                    if (slope > 1e-9) {
+                        hi = std::min(hi, -value / slope);
+                    } else if (slope < -1e-9) {
+                        lo = std::max(lo, -value / slope);
+                    } else if (value > 0.0) {
+                        hi = -1.0;
+                    }
+                }
+                if (lo > hi) {
+                    continue;
+                }
+                const double t = std::clamp((target - start).dot(segment) / segment.squaredNorm(), lo, hi);
+                const Vec3f crossing = start + t * segment;
+                const double distance = (crossing - target).squaredNorm();
+                if (distance < best_distance) {
+                    best_distance = distance;
+                    opt_vars.waypoint_attractor.col(i) = crossing;
+                    opt_vars.waypoint_attractor_dead_d(i) = 0.0;
+                    level_stamps[i + 1] = t0 + t * dt;
+                }
+            }
+            if (!std::isfinite(best_distance)) {
+                level_stamps[i + 1] = level_stamps[i];
+            }
+        }
         nv = curIV.cols();
         curIOB.resize(3, nv);
         curIOB.col(0) = curIV.col(0);
@@ -465,27 +533,33 @@ bool ExpTrajOpt::processCorridorWithGuideTraj() {
     }
 
     // * 3) Time and waypoint allocation for hot initialization
-    VecDf min_dis(opt_vars.waypoint_attractor.cols());
-    VecDi min_id(opt_vars.waypoint_attractor.cols());
     VecDf time_stamps(opt_vars.waypoint_attractor.cols() + 2);
-    time_stamps(0) = 0.0;
-    time_stamps(opt_vars.waypoint_attractor.cols() + 1) = opt_vars.guide_t.back();
-    min_id.setConstant(0);
-    min_dis.setConstant(std::numeric_limits<double>::max());
-    for (int i = 0; i < opt_vars.guide_path.size(); i++) {
-        for (int j = 0; j < opt_vars.waypoint_attractor.cols(); j++) {
-            const double dis = (opt_vars.guide_path[i] - opt_vars.waypoint_attractor.col(j)).norm();
-            if (dis < min_dis[j]) {
-                min_dis[j] = dis;
-                min_id[j] = i;
-                opt_vars.points.col(j) = opt_vars.waypoint_attractor.col(j);//opt_vars.guide_path[i];
-                time_stamps(j + 1) = opt_vars.guide_t[i];
+    opt_vars.points = opt_vars.waypoint_attractor;
+    if (opt_vars.fixed_altitude) {
+        // Crossing times lie on guide segments, often between A* vertices. Several
+        // overlaps snapping to the same vertex used to seed distinct knots 8 ms apart.
+        time_stamps = level_stamps;
+    } else {
+        time_stamps(0) = 0.0;
+        time_stamps(time_stamps.size() - 1) = opt_vars.guide_t.back();
+        VecDf min_dis = VecDf::Constant(opt_vars.points.cols(), std::numeric_limits<double>::max());
+        for (size_t i = 0; i < opt_vars.guide_path.size(); ++i) {
+            for (Eigen::Index j = 0; j < opt_vars.points.cols(); ++j) {
+                const double distance = (opt_vars.guide_path[i] - opt_vars.points.col(j)).norm();
+                if (distance < min_dis[j]) {
+                    min_dis[j] = distance;
+                    time_stamps(j + 1) = opt_vars.guide_t[i];
+                }
             }
         }
     }
-
     for (int i = 1; i < time_stamps.size(); i++) {
         opt_vars.times(i - 1) = time_stamps(i) - time_stamps(i - 1);
+        if (opt_vars.fixed_altitude) {
+            const Vec3f before = i == 1 ? Vec3f(opt_vars.headPVAJ.col(0)) : Vec3f(opt_vars.points.col(i - 2));
+            const Vec3f after = i == time_stamps.size() - 1 ? Vec3f(opt_vars.tailPVAJ.col(0)) : Vec3f(opt_vars.points.col(i - 1));
+            opt_vars.times(i - 1) = std::max(opt_vars.times(i - 1), (after - before).norm() / cfg_.max_vel);
+        }
         opt_vars.times(i - 1) = std::max(0.01, opt_vars.times(i - 1));
     }
 
@@ -534,7 +608,7 @@ bool ExpTrajOpt::setupProblemAndCheck() {
     opt_vars.init_path.rightCols(1) = opt_vars.tailPVAJ.col(0);
     if (opt_vars.default_init) {
         defaultInitialization();
-    } else {
+    } else if (!opt_vars.fixed_altitude) {
         opt_vars.times *= 0.8;
     }
 
@@ -612,6 +686,9 @@ bool ExpTrajOpt::setInitPsAndTs(const vec_Vec3f &init_ps, const vector<double> &
 }
 
 double ExpTrajOpt::optimize(Trajectory &traj, const double &relCostTol) {
+    // SetMaxVel can change the speed limit for each plan. Refresh the bound
+    // read by the objective as well as the configuration used for initialization.
+    opt_vars.magnitudeBounds[0] = cfg_.max_vel;
     /* 1) allocate vector for optimization varibles */
     VecDf x(opt_vars.temporalDim + opt_vars.spatialDim);
     /*    creat map for the opt_var vector */
@@ -729,7 +806,9 @@ double ExpTrajOpt::optimize(Trajectory &traj, const double &relCostTol) {
             cout << "\tThr: " << opt_vars.penalty_log(7) << endl;
             cout << "\tOptimized Time: " << opt_vars.times.transpose() << endl;
         }
-        ros_ptr_->warn(" -- [ExpOpt] Opt failed, Omg or thr or Pos violation.");
+        ros_ptr_->warn(" -- [ExpOpt] Constraint violation: position {:.3f}, acceleration {:.3f},"
+                       " angular rate {:.3f}, thrust {:.3f}", opt_vars.penalty_log(1),
+                       opt_vars.penalty_log(3), opt_vars.penalty_log(6), opt_vars.penalty_log(7));
         ret = -1;
     }
 
@@ -747,7 +826,9 @@ double ExpTrajOpt::optimize(Trajectory &traj, const double &relCostTol) {
                 break;
             }
         }
-//        opt_vars.minco.setConditions(opt_vars.headPVAJ, opt_vars.tailPVAJ, opt_vars.temporalDim);
+        if (opt_vars.fixed_altitude) {
+            opt_vars.points.row(2).setConstant(opt_vars.tailPVAJ(2, 0));
+        }
         opt_vars.minco.setParameters(opt_vars.points, opt_vars.times);
         opt_vars.minco.getTrajectory(traj);
     } else {
@@ -776,13 +857,13 @@ ExpTrajOpt::ExpTrajOpt(const traj_opt::Config &cfg, const ros_interface::RosInte
     }
 
     opt_vars.magnitudeBounds.resize(6);
-    opt_vars.penaltyWeights.resize(7);
+    opt_vars.penaltyWeights.resize(8);
     opt_vars.magnitudeBounds << cfg_.max_vel, cfg_.max_acc, cfg_.max_jerk,
             cfg_.max_omg, cfg_.min_acc_thr * cfg_.mass, cfg_.max_acc_thr * cfg_.mass;
     opt_vars.penaltyWeights << cfg_.penna_pos, cfg_.penna_vel,
             cfg_.penna_acc, cfg_.penna_jerk,
             cfg_.penna_attract, cfg_.penna_omg,
-            cfg_.penna_thr;
+            cfg_.penna_thr, cfg_.corridor_center_weight * cfg_.penna_t;
     opt_vars.rho = cfg_.penna_t;
     opt_vars.pos_constraint_type = cfg_.pos_constraint_type;
     opt_vars.block_energy_cost = cfg_.block_energy_cost;
@@ -881,7 +962,7 @@ bool ExpTrajOpt::optimize(const StatePVAJ &headPVAJ, const StatePVAJ &tailPVAJ,
         return false;
     }
 
-    if (!SimplifySFC(headPVAJ.col(0), tailPVAJ.col(0), sfcs)) {
+    if (!SimplifySFC(headPVAJ.col(0), tailPVAJ.col(0), sfcs, opt_vars.fixed_altitude)) {
         cout << YELLOW << " -- [TrajOpt] Cannot simplify sfcs." << RESET << endl;
         return false;
     }
@@ -972,7 +1053,7 @@ bool ExpTrajOpt::optimize(const StatePVAJ &headPVAJ, const StatePVAJ &tailPVAJ,
         return false;
     }
 
-    if (!SimplifySFC(headPVAJ.col(0), tailPVAJ.col(0), sfcs)) {
+    if (!SimplifySFC(headPVAJ.col(0), tailPVAJ.col(0), sfcs, opt_vars.fixed_altitude)) {
         cout << YELLOW << " -- [TrajOpt] Cannot simplify sfcs." << RESET << endl;
         return false;
     }

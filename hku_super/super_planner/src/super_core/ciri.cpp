@@ -22,6 +22,7 @@
 */
 
 #include <super_core/ciri.h>
+#include <algorithm>
 using namespace color_text;
 using namespace optimization_utils;
 using namespace super_utils;
@@ -57,8 +58,8 @@ namespace super_planner {
         vector<Eigen::Vector4d> planes;
         MatD4f hPoly;
 
-//        bool infeasible_problem{false};
-        Vec3f infeasible_pt_w;
+        const Vec3f seed_span = b - a;
+        const double seed_length_sq = seed_span.squaredNorm();
 
         for (int loop = 0; loop < iter_num_; ++loop) {
             // Initialize the boundary in ellipsoid frame
@@ -98,17 +99,13 @@ namespace super_planner {
                     ///     Compute the tangent plane of sphere
                     ///
                     const auto & pt_w = pc.col(pcMinId);
-                    const auto dis = distancePointToSegment(pt_w,a,b);
-                    if(dis < robot_r_ - 1e-2) {
-//                        infeasible_problem = true;
-                        infeasible_pt_w = pt_w;
+                    const double along = seed_length_sq > 1e-12
+                        ? std::clamp((pt_w - a).dot(seed_span) / seed_length_sq, 0.0, 1.0) : 0.0;
+                    const Vec3f separation = pt_w - (a + along * seed_span);
+                    const double dis = separation.norm();
+                    if (dis + 1e-9 < robot_r_) {
                         cout<<YELLOW<<" -- [CIRI] WARNING! The problem is not feasible, the min dis to obstacle is only: "<<dis<<RESET<<endl;
                         return FAILED;
-                        cout<<" -- [CIRI] dis: "<<dis<<endl;
-                        cout<<" -- [CIRI] robot_r: "<<robot_r_<<endl;
-                        cout<<" -- [CIRI] pcMin: "<<pt_w.transpose()<<endl;
-                        cout<<" -- [CIRI] a: "<<a.transpose()<<endl;
-                        cout<<" -- [CIRI] b: "<<b.transpose()<<endl;
                     }
 
                     if (robot_r_ < epsilon_) {
@@ -150,13 +147,13 @@ namespace super_planner {
                         temp_plane_w.head(3) = (pt_w - c_pt_w).normalized();
                         temp_plane_w(3) = -temp_plane_w.head(3).dot(c_pt_w);
 
-                        /// Cut line with sphere A and B,
-                        if (temp_plane_w.head(3).dot(a) + temp_plane_w(3) > -epsilon_) {
-                            // Case the plan make seed out, the plane should be modified in world frame
-                            findTangentPlaneOfSphere(pt_w, robot_r_, a, E.d(), temp_plane_w);
-                        } else if (temp_plane_w.head(3).dot(b) + temp_plane_w(3) > -epsilon_) {
-                            // Case the plan make seed out, the plane should be modified in world frame
-                            findTangentPlaneOfSphere(pt_w, robot_r_, b, E.d(), temp_plane_w);
+                        if (!temp_plane_w.allFinite() ||
+                            temp_plane_w.head(3).dot(a) + temp_plane_w(3) > -epsilon_ ||
+                            temp_plane_w.head(3).dot(b) + temp_plane_w(3) > -epsilon_) {
+                            // The sphere tangent facing the closest seed point
+                            // separates the obstacle from the entire finite segment.
+                            temp_plane_w.head(3) = separation / dis;
+                            temp_plane_w(3) = robot_r_ - temp_plane_w.head(3).dot(pt_w);
                         }
                     }
                     pcFlags(pcMinId) = 0;
@@ -254,82 +251,6 @@ namespace super_planner {
         sphere_template_ = Ellipsoid(Mat3f::Identity(), robot_r_ * Vec3f(1, 1, 1), Vec3f(0, 0, 0));
         //        split_seed_max_ = split_seed_max;
         //        split_thresh_ = split_thresh;
-    }
-
-    void CIRI::findTangentPlaneOfSphere(const Eigen::Vector3d& center, const double& r,
-                                        const Eigen::Vector3d& pass_point,
-                                        const Eigen::Vector3d& seed_p,
-                                        Eigen::Vector4d& outter_plane) {
-
-        // v2
-        // const Vec3f v1 = (pass_point - seed_p);
-        // const Vec3f v2 = (center - seed_p);
-        // const Vec3f v3 = (center - pass_point);
-        // const double d1 = v1.norm();
-        // const double d2 = v2.norm();
-        // const double d3 = v3.norm();
-        //
-        // if(d3 < r || d1 < 1e-2 || d2< 1e-2) {
-        //     cout<<YELLOW<<" -- [CIRI] findTangentPlaneOfSphere: The pass point is inside the sphere."<<RESET<<endl;
-        //     return;
-        // }
-        //
-        // const double theta = asin(r / d3);
-        // const Vec3f axis = v1.cross(v2);
-        // const double d = sqrt(d3 * d3 - r * r);
-        // Eigen::AngleAxis<decimal_t> rot(theta, axis.normalized());
-        // Vec3f new_tangent_p = (rot * v3).normalized() * d + pass_point;
-        // Vec3f new_tangent_n = (new_tangent_p - center).normalized();
-        // // rebuild the tangent plan form pass point and tangent_normal
-        // outter_plane.head(3) = new_tangent_n;
-        // outter_plane(3) = -new_tangent_n.dot(new_tangent_p);
-        // if (outter_plane.head(3).dot(seed_p) + outter_plane(3) > epsilon_) {
-        //     outter_plane = -outter_plane;
-        // }
-
-        Vec3f seed = seed_p;
-        Vec3f dif = pass_point - pass_point;
-        if (dif.norm() < 1e-3) {
-            if ((pass_point - center).head(2).norm() > 1e-3) {
-                Vec3f v1 = (pass_point - center).normalized();
-                v1(2) = 0;
-                seed = seed_p + 0.01 * v1.cross(Vec3f(0, 0, 1)).normalized();
-            }
-            else {
-                seed = seed_p + 0.01 * (pass_point - center).cross(Vec3f(1, 0, 0)).normalized();
-            }
-        }
-        Eigen::Vector3d P = pass_point - center;
-        Eigen::Vector3d norm_ = (pass_point - center).cross(seed - center).normalized();
-        Eigen::Matrix3d R = Eigen::Quaterniond::FromTwoVectors(norm_, Vec3f(0, 0, 1)).matrix();
-        P = R * P;
-        Eigen::Vector3d C = R * (seed - center);
-        Eigen::Vector3d Q;
-        double r2 = r * r;
-        double p1p2n = P.head(2).squaredNorm();
-        double d = sqrt(p1p2n - r2);
-        double rp1p2n = r / p1p2n;
-        double q11 = rp1p2n * (P(0) * r - P(1) * d);
-        double q21 = rp1p2n * (P(1) * r + P(0) * d);
-
-        double q12 = rp1p2n * (P(0) * r + P(1) * d);
-        double q22 = rp1p2n * (P(1) * r - P(0) * d);
-        if (q11 * C(0) + q21 * C(1) < 0) {
-            Q(0) = q12;
-            Q(1) = q22;
-        }
-        else {
-            Q(0) = q11;
-            Q(1) = q21;
-        }
-        Q(2) = 0;
-        // point(Q) + normal (AQ)
-        outter_plane.head(3) = R.transpose() * Q;
-        Q = outter_plane.head(3) + center;
-        outter_plane(3) = -Q.dot(outter_plane.head(3));
-        if (outter_plane.head(3).dot(seed) + outter_plane(3) > epsilon_) {
-            outter_plane = -outter_plane;
-        }
     }
 
     void CIRI::findEllipsoid(const Eigen::Matrix3Xd& pc,

@@ -15,10 +15,10 @@ cd "$R" || exit 1
 fails=0
 note() { echo "  - $*"; fails=$((fails + 1)); }
 
-grep -q "state_robot.v = new_R.R_.transpose() \* fw_v_;" slam/super_lio/src/lio/ESKF.cpp \
-    || note "Super-LIO ESKF no longer fills state_robot.v (robot-frame velocity)"
-grep -q "state_robot.w = gyr;" slam/super_lio/src/lio/ESKF.cpp \
-    || note "Super-LIO ESKF no longer fills state_robot.w"
+grep -Fq "state_robot.v = new_R.R_.transpose() * (fw_v_ - fw_R_.R_ * gyr.cross(lever_imu));" slam/super_lio/src/lio/ESKF.cpp \
+    || note "Super-LIO ESKF lost the robot-frame velocity or its IMU lever correction"
+grep -Fq "state_robot.w = g_odom_robo.R_.transpose() * gyr;" slam/super_lio/src/lio/ESKF.cpp \
+    || note "Super-LIO ESKF no longer expresses the angular velocity in the robot frame"
 grep -q "odom_robo.twist.twist.linear.x = robo_state.v(0);" slam/super_lio/src/ros/ROSWrapper.cpp \
     || note "/lio/robo/odom lost its published twist (ROSWrapper)"
 grep -q "void updateRobotState(const Pose& pose, const Vec3f& v_world);" hku_super/rog_map/include/rog_map/rog_map.h \

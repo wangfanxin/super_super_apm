@@ -8,7 +8,7 @@
 
 | # | 进程（入口） | 作用 | 关键输出 |
 |---|---|---|---|
-| 1 | **ArduPilot SITL** `$ARDUPILOT_ROOT/build/sitl/bin/arducopter` | 飞控固件（copter, FRAME_CLASS/TYPE 1/X），按 `sim/models/quad_1kg_250mm.json` 动力学 | MAVLink、`tap.csv`（真值，需 tap 补丁） |
+| 1 | **ArduPilot SITL** `$ARDUPILOT_ROOT/build/sitl/bin/arducopter` | 飞控固件（copter, FRAME_CLASS/TYPE 1/X），按 `sim/models/quad_1630g_250mm.json`（1.63 kg / 250 mm）动力学 | MAVLink、`tap.csv`（真值，需 tap 补丁） |
 | 2 | **`sim/src/lidar_imu.py`** | 用世界 YAML 做 LiDAR 射线仿真（MID-360 10 Hz、2 cm 噪声）+ IMU 200 Hz | `/sim/lidar`、`/sim/imu` 点云/IMU |
 | 3 | **`super_lio_node`**（`.build/lio_ws`） | LiDAR-inertial 里程计（Super-LIO），唯一定位源 | `/lio/robo/odom`、`/lio/cloud_world` |
 | 4 | **`bridge_nodes/thin/planner_source_super.py`**（plan box） | 任务 pacer（航点推进/到达判据）+ 参考整形（限速/净空调速/角点/桥接）+ 发布 PVA | `/plan/cmd`（100 Hz，p/v/a/yaw）、`/plan/goal_pva` |

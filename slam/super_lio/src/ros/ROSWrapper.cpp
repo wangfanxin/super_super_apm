@@ -139,6 +139,14 @@ void LoadParamFromRos(rclcpp::Node& node)
   node.declare_parameter<bool>("lio.kf.kf_align_gravity", false);
   node.get_parameter("lio.kf.kf_align_gravity", g_kf_align_gravity);
 
+  node.declare_parameter<double>("lio.kf.imu_init_duration_s", 0.0);
+  node.get_parameter("lio.kf.imu_init_duration_s", g_kf_imu_init_duration_s);
+
+  node.declare_parameter<bool>("lio.kf.level_with_launch_floor", false);
+  node.get_parameter("lio.kf.level_with_launch_floor", g_kf_level_with_launch_floor);
+  node.declare_parameter<bool>("lio.kf.track_level_floor", false);
+  node.get_parameter("lio.kf.track_level_floor", g_kf_track_level_floor);
+
   node.declare_parameter<double>("lio.kf.kf_quit_eps", 0.0);
   node.get_parameter("lio.kf.kf_quit_eps", g_kf_quit_eps);
 

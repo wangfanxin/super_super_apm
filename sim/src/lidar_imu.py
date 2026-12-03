@@ -223,6 +223,7 @@ class Sensor:
         self.rmin = rmin
         self.rmax = rmax
         self.last_cast_ms = float("nan")
+        self.last_cast_cpu_ms = float("nan")
         self.range_noise = range_noise
         # per-sample standard deviation from a density: sigma = density * sqrt(rate).  The rate is the
         # IMU rate the samples are actually published at -- it used to be hardcoded 200 Hz while the
@@ -251,6 +252,7 @@ class Sensor:
         p_w, R_w_b = buf.pose_at(t_pts)                       # (N,3), (N,3,3)
         origins = p_w + np.einsum("nij,j->ni", R_w_b, self.lever)
         R_w_s = np.einsum("nij,jk->nik", R_w_b, self.R_BS)
+        cpu_start = time.thread_time()
         t0 = time.perf_counter()
         # `flat=True` = the flattened trunk caster (round 88).  Same geometry, bit-identical output
         # (scripts/check_raycast_flat.py: 0 disagreements over 9 poses x 12 000 rays), but one
@@ -260,6 +262,7 @@ class Sensor:
         pts_w, rng, idx = raycast.cast(origins, R_w_s, self.rays, self.world,
                                        rmin=self.rmin, rmax=self.rmax, return_index=True, flat=True)
         self.last_cast_ms = (time.perf_counter() - t0) * 1e3
+        self.last_cast_cpu_ms = (time.thread_time() - cpu_start) * 1e3
         # back into the housing frame: p_S = R_WS^T (p_W - origin_W), with range noise applied along
         # the measured direction (a lidar measures a RANGE, so its noise is radial, not per-axis)
         d = pts_w - origins[idx]
@@ -271,24 +274,27 @@ class Sensor:
         return pts_s, idx, rng
 
     def imu_in(self, buf: TruthBuffer, t_from_us: int, t_to_us: int):
-        """IMU samples in (t_from, t_to], rotated FRD -> S and returned as (t_us, gyro_S, accel_S)."""
+        """Noise-free sensor IMU samples in (t_from, t_to]."""
         lo = int(np.searchsorted(buf.t, t_from_us, side="right"))
         hi = int(np.searchsorted(buf.t, t_to_us, side="right"))
-        out = []
+        return [(int(buf.t[i]), *self._imu_at_housing(buf, i)) for i in range(lo, hi)]
+
+    def _imu_at_housing(self, buf: TruthBuffer, i: int):
         F = frames.F_FRD_FLU
-        R_SB = self.R_BS.T
-        for i in range(lo, hi):
-            w_b = F @ buf.gyro[i]
-            a_b = F @ buf.accel[i]
-            out.append((int(buf.t[i]), R_SB @ w_b, R_SB @ a_b))
-        return out
+        w_b = F @ buf.gyro[i]
+        a_b = F @ buf.accel[i]
+        # The simulated IMU and lidar share the offset housing origin.
+        rotation_accel = np.cross(w_b, np.cross(w_b, self.lever))
+        if i > 0 and buf.t[i] > buf.t[i - 1]:
+            dt = (buf.t[i] - buf.t[i - 1]) * 1e-6
+            rotation_accel += np.cross((w_b - F @ buf.gyro[i - 1]) / dt, self.lever)
+        return self.R_BS.T @ w_b, self.R_BS.T @ (a_b + rotation_accel)
 
     def imu_sample(self, buf: TruthBuffer, i: int):
         """One IMU sample in S, with bias and noise if enabled (bias first, then noise)."""
-        F = frames.F_FRD_FLU
-        R_SB = self.R_BS.T
-        w = R_SB @ (F @ buf.gyro[i]) + self.gyro_bias
-        a = R_SB @ (F @ buf.accel[i]) + self.accel_bias
+        w, a = self._imu_at_housing(buf, i)
+        w += self.gyro_bias
+        a += self.accel_bias
         if self.gyro_sigma > 0.0:
             w = w + self.rng.normal(0.0, self.gyro_sigma, size=3)
             a = a + self.rng.normal(0.0, self.accel_sigma, size=3)
@@ -485,9 +491,6 @@ class RosOut:
             self._dbg_imu = True
             print("  TRUTH_DEBUG first imu stamp=%s" % (k,), flush=True)
         self._emit_truth(k)
-
-    def spin_once(self):
-        self.rclpy.spin_once(self.node, timeout_sec=0.0)
 
     def shutdown(self):
         try:
@@ -735,15 +738,15 @@ def main() -> int:
     if args.scan_csv:
         try:
             os.makedirs(os.path.dirname(os.path.abspath(args.scan_csv)), exist_ok=True)
-            scan_fh = open(args.scan_csv, "w")
-            scan_fh.write("t_start_us,cast_ms,points,reason\n")
+            scan_fh = open(args.scan_csv, "w", buffering=1)
+            scan_fh.write("t_start_us,cast_ms,points,reason,cast_cpu_ms\n")
             print("  per-scan CSV -> %s" % args.scan_csv, flush=True)
         except Exception as exc:                                # noqa: BLE001
             print("  WARNING: cannot write --scan-csv %s: %s" % (args.scan_csv, exc), flush=True)
 
-    def _scan_row(t_us, cast_ms, npts, reason):
+    def _scan_row(t_us, cast_ms, npts, reason, cast_cpu_ms=-1.0):
         if scan_fh is not None:
-            scan_fh.write("%d,%.3f,%d,%s\n" % (int(t_us), float(cast_ms), int(npts), reason))
+            scan_fh.write("%d,%.3f,%d,%s,%.3f\n" % (int(t_us), cast_ms, int(npts), reason, cast_cpu_ms))
 
     t_start_wall = time.monotonic()
     last_report = t_start_wall
@@ -777,17 +780,10 @@ def main() -> int:
     # ==========================================================================================
     scan_win_us = int(round(times[-1] * 1e6))
     MAX_DRAIN = 400            # bound one catch-up so the report/stop checks still run promptly
-    last_spin = time.monotonic()
 
     try:
-        while True:
-            # SPIN BEFORE THE QUEUE CHECK: with ROS truth the subscriptions ARE the queue producer, and
-            # the old code only spun after `drained > 0` -- so with the queue empty it never spun and the
-            # truth never arrived (MEASURED 2026-11-25 bench: lidar sat at "truth <- ..." forever).
-            _now = time.monotonic()
-            if not out.spinning_in_thread and _now - last_spin >= 0.005:
-                out.spin_once()
-                last_spin = _now
+        while not stop["flag"]:
+            # The truth thread owns callbacks. The main loop only publishes.
             drained = 0
             t_last = None
 
@@ -886,14 +882,14 @@ def main() -> int:
                         # (core ../dsh_core.super_lio_node.*, `div %r9` with rax = r9 = 0).  Never
                         # publish one; the LIO simply sees one frame fewer.
                         empty_scans += 1
-                        _scan_row(next_scan_us, sensor.last_cast_ms, 0, "empty")
+                        _scan_row(next_scan_us, sensor.last_cast_ms, 0, "empty", sensor.last_cast_cpu_ms)
                         print("  WARNING: scan at %d produced 0 returns -- not published (empty clouds "
                               "crash the LIO)" % next_scan_us, flush=True)
                     else:
                         out.cloud(next_scan_us, pts_s, sensor.times[idx], sensor.intensity)
                         scans += 1
                         points_total += len(pts_s)
-                        _scan_row(next_scan_us, sensor.last_cast_ms, len(pts_s), "ok")
+                        _scan_row(next_scan_us, sensor.last_cast_ms, len(pts_s), "ok", sensor.last_cast_cpu_ms)
                 else:
                     # A hole in the truth inside this window would make pose_at interpolate
                     # across it and hand the estimator a cloud that describes a trajectory
@@ -901,14 +897,6 @@ def main() -> int:
                     skipped_scans += 1
                     _scan_row(next_scan_us, -1.0, 0, "truth_hole")
                 next_scan_us += scan_period_us
-
-            # ---- 3. ROS plumbing.  Publishing does not require spinning; the executor only has
-            #         to be pumped occasionally (this node has no subscriptions today, so a
-            #         20 ms tick is plenty).  Doing it per tap line cost ~0.96 ms x 200/s in a
-            #         39-topic graph, i.e. ~190 ms/s of pure overhead on the pacing path.
-            if now - last_spin >= 0.02:
-                out.spin_once()
-                last_spin = now
 
             if now - last_report >= 2.0:
                 last_report = now
@@ -922,12 +910,11 @@ def main() -> int:
 
             if args.burst and scans >= args.burst:
                 break
-            if stop["flag"]:
-                print("\nstop requested", flush=True)
-                break
             if args.duration > 0 and buf.total > 1 and \
                     (buf.t[-1] - buf.t[0]) * 1e-6 >= args.duration and scans >= 1:
                 break
+        if stop["flag"]:
+            print("\nstop requested", flush=True)
     except KeyboardInterrupt:
         print("\ninterrupted", flush=True)
     finally:
@@ -1022,6 +1009,14 @@ def _selftest(args) -> int:
                   gyro_noise_density=0.0, accel_noise_density=0.0, gyro_bias=0.0, accel_bias=0.0)
     sens_noisy = Sensor(world, rays, times, mount_pitch=45.0, range_noise=0.010,
                         gyro_noise_density=0.0, accel_noise_density=0.0, gyro_bias=0.0, accel_bias=0.0)
+    spin = TruthBuffer()
+    for stamp, yaw_rate in ((0, 1.99), (10000, 2.0)):
+        spin.add(stamp, [0, 0, 0], [0, 0, 0], [1, 0, 0, 0],
+                 [0, 0, -yaw_rate], [0, 0, -9.80665])
+    _, gyro, accel = sens.imu_sample(spin, 1)
+    check("gyro rotates into the tilted housing", R_BS @ gyro, [0, 0, 2], 1e-9)
+    check("sensor lever includes tangential and centripetal acceleration",
+          R_BS @ accel, [-4 * sens.lever[0], sens.lever[0], 9.80665], 1e-9)
     buf2 = TruthBuffer()
     for i in range(241):
         t = int(i * (1e6 / 1200))

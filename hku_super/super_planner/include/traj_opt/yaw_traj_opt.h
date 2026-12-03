@@ -45,17 +45,18 @@ namespace traj_opt {
     private:
         bool free_goal_{false};
         double yaw_dot_max_{10};
+        bool tangent_tracking_{false};
 
     public:
 
-        explicit YawTrajOpt(const double &_yaw_dot_max);
+        explicit YawTrajOpt(double yaw_dot_max, bool tangent_tracking = false);
 
         typedef std::shared_ptr<YawTrajOpt> Ptr;
 
         void getYawTimeAllocation(const double &duration, VecDf &times) const ;
 
-        static void getYawWaypointAllocation(const Vec4f &init_state, Vec4f &goal_state, VecDf &way_pts, VecDf &times,
-                                      const Trajectory &pos_traj) ;
+        void getYawWaypointAllocation(const Vec4f &init_state, Vec4f &goal_state, VecDf &way_pts,
+                                      const VecDf &times, const Trajectory &pos_traj) const;
 
         bool optimize(const Vec4f &istate_in,
                       const Vec4f &gstate_in,

@@ -60,20 +60,10 @@ namespace fsm {
             return;
         }
 
-        // 2026-11-28 review P2: an unknown handover_policy silently took a third code path
-        // ("replan immediately with split=1 m").  Validate it once and fall back loudly to defer.
-        static bool _policy_checked = false;
-        if (!_policy_checked) {
-            _policy_checked = true;
-            if (cfg_.handover_policy != "defer" && cfg_.handover_policy != "splice"
-                    && cfg_.handover_policy != "measured") {
-                std::cout << " -- [Fsm] WARNING: unknown handover_policy '" << cfg_.handover_policy
-                          << "' -> falling back to 'defer'" << std::endl;
-                cfg_.handover_policy = "defer";
-            }
+        if (cfg_.handover_policy != "defer" && cfg_.handover_policy != "splice") {
+            ros_ptr_->warn(" -- [Fsm] Unsupported handover policy '{}', using splice.", cfg_.handover_policy);
+            cfg_.handover_policy = "splice";
         }
-        planner_ptr_->getMap()->getNearestInfCellNot(GridType::OCCUPIED, gi_.goal_p, gi_.goal_p, 3.0);
-
         TimeConsuming replan_once_time("replan_once_time", false);
 
         /// WHTF-HANDOVER-POLICY (2026-11-28, owner-approved): DEFER was a workaround for MINCO braking at
@@ -94,7 +84,8 @@ namespace fsm {
             std::cout << " -- [Fsm] HANDOVER-DECIDE sim=" << ros_ptr_->getSimTime()
                       << " policy=" << cfg_.handover_policy
                       << " path=check-defer remain=" << _hb_remain << "s new_goal=1" << std::endl;
-            if (!_hb_fin && _hb_total > 0.0 && _hb_remain > 0.08 && _hb_remain < 2.0) {
+            const double handover_reserve = cfg_.replan_forward_dt + 2.0 / cfg_.replan_rate;
+            if (!_hb_fin && _hb_total > 0.0 && _hb_remain > handover_reserve && _hb_remain < 2.0) {
                 static int _hb_n = 0;
                 _hb_n++;
                 if (_hb_n % 50 == 1) {
@@ -105,30 +96,23 @@ namespace fsm {
             }
         }
 
-        RET_CODE ret_code;
         if (gi_.new_goal) {
             std::cout << " -- [Fsm] HANDOVER-PATH sim=" << ros_ptr_->getSimTime()
                       << " policy=" << cfg_.handover_policy
                       << " path=immediate-replan new_goal=1" << std::endl;
-            // SPLICE handover: one immediate replan on the new goal (new_goal=true).  generateExpTraj then
-            // starts from the old committed trajectory's state and keeps the old trajectory as the guide.
-            ret_code = planner_ptr_->ReplanOnce(gi_.goal_p, gi_.goal_yaw, true,
-                                                gi_.goal_v, gi_.goal_a, gi_.via_p, gi_.has_via,
-                                                cfg_.handover_policy == "measured");
-        } else {
-            ret_code = planner_ptr_->ReplanOnce(gi_.goal_p, gi_.goal_yaw, gi_.new_goal,
-                                                gi_.goal_v, gi_.goal_a, gi_.via_p, gi_.has_via);
         }
-        if (ret_code == FAILED) {
-//            cout << YELLOW << " -- [Fsm] ReplanOnce failed." << RESET << endl;
-        } else { cout << GREEN << " -- [Fsm] ReplanOnce succeed." << RESET << endl; }
-
+        bool brake_committed = false;
+        const RET_CODE ret_code = planner_ptr_->ReplanOnce(gi_.goal_p, gi_.goal_yaw, gi_.new_goal,
+                                                          gi_.goal_v, gi_.goal_a, gi_.via_p, gi_.has_via,
+                                                          &brake_committed);
         if (ret_code == EMER) {
             ChangeState("ReplanTimerCallback", EMER_STOP);
         } else if (ret_code == NEW_TRAJ) {
             ChangeState("ReplanTimerCallback", GENERATE_TRAJ);
         } else if (ret_code == SUCCESS || ret_code == FINISH) {
-            gi_.new_goal = false;
+            if (!brake_committed) {
+                gi_.new_goal = false;
+            }
             publishPolyTraj();
         }
 
@@ -235,6 +219,9 @@ namespace fsm {
     }
 
     bool Fsm::closeToGoal(const double &thresh_dis) {
+        if (planner_ptr_->requiresGoalPassage(gi_.goal_v, gi_.goal_a)) {
+            return false;
+        }
         /// The close to goal should consider the the local shift
         /// All goal should be in the known free on inf map.
         /// The intermedia points should be in free space.
@@ -249,18 +236,21 @@ namespace fsm {
             click_point.z() = cfg_.click_height;
         }
 
-        if (planner_ptr_->getMap()->getNearestInfCellNot(GridType::OCCUPIED, click_point, gi_.goal_p, 3.0)) {
-            cout << GREEN << " -- [Fsm] Get goal at " << RESET << gi_.goal_p.transpose() << endl;
+        Vec3f goal = click_point;
+        if (planner_ptr_->getMap()->getInfGridType(click_point) != GridType::OCCUPIED ||
+            planner_ptr_->getMap()->getNearestInfCellNot(GridType::OCCUPIED, click_point, goal, 3.0)) {
+            cout << GREEN << " -- [Fsm] Get goal at " << RESET << goal.transpose() << endl;
         } else {
             fmt::print(fg(fmt::color::indian_red), "Goal is deeply occupied, skip this goal.\n");
             return;
         }
 
-        if ((robot_state_.p - gi_.goal_p).norm() <
+        if ((robot_state_.p - goal).norm() <
             0.1) {
             //                print(fg(color::gray), " -- [Rviz] Too close to goal, skip this target.\n");
             return;
         }
+        gi_.goal_p = goal;
 
         if (cfg_.click_yaw_en) {
             if (isnan(q.w()) || isnan(q.x()) || isnan(q.y()) || isnan(q.z())) {
@@ -284,34 +274,32 @@ namespace fsm {
         // a plain pose goal carries no terminal velocity; clear any PVA left by a previous goal
         gi_.goal_v.setZero();
         gi_.goal_a.setZero();
+        gi_.has_via = false;
     }
 
     void Fsm::setGoalPVA(const Vec3f &p, const Vec3f &v, const Vec3f &a,
                           const Vec3f &via, const bool &has_via) {
-        /// PVA GOAL (patch_goal_pva.py).  Same goal handling as setGoalPosiAndYaw -- including the
-        /// `getNearestInfCellNot` snap and the click_height override -- but the velocity and
-        /// acceleration are carried through to the optimiser's terminal boundary.  Yaw is disabled
-        /// here on purpose: a PVA goal is issued by a mission driver, not by an RViz click.
-        Vec3f click_point = p;
+        Vec3f target = p;
         if (cfg_.click_height > -5) {
-            click_point.z() = cfg_.click_height;
+            target.z() = cfg_.click_height;
         }
-        if (planner_ptr_->getMap()->getNearestInfCellNot(GridType::OCCUPIED, click_point, gi_.goal_p, 3.0)) {
-            gi_.goal_v = v;
-            gi_.goal_a = a;
-            gi_.goal_yaw = NAN;
-            gi_.via_p = via;
-            gi_.has_via = has_via;
-            gi_.new_goal = true;
-            started_ = true;
-            if (has_via) {
-                std::cout << " -- [Fsm] PVA goal WITH VIA at " << via.transpose() << std::endl;
-            }
-            cout << GREEN << " -- [Fsm] PVA goal at " << gi_.goal_p.transpose()
-                 << " with v " << v.transpose() << RESET << endl;
-        } else {
-            fmt::print(fg(fmt::color::indian_red), "PVA goal is deeply occupied, skip.\n");
+        if (!target.allFinite() || !v.allFinite() || !a.allFinite() || (has_via && !via.allFinite())) {
+            ros_ptr_->warn(" -- [Fsm] Ignoring a non-finite PVA goal.");
+            return;
         }
+        gi_.goal_p = target;
+        gi_.goal_v = v;
+        gi_.goal_a = a;
+        gi_.goal_yaw = NAN;
+        gi_.via_p = via;
+        gi_.has_via = has_via;
+        gi_.new_goal = true;
+        started_ = true;
+        if (has_via) {
+            std::cout << " -- [Fsm] PVA goal WITH VIA at " << via.transpose() << std::endl;
+        }
+        cout << GREEN << " -- [Fsm] PVA goal at " << gi_.goal_p.transpose()
+             << " with v " << v.transpose() << RESET << endl;
     }
 
     void Fsm::ChangeState(const string &call_func, const MACHINE_STATE &new_state) {

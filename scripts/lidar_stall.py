@@ -1,67 +1,132 @@
 #!/usr/bin/env python3
-"""lidar_stall.py -- did the LiDAR SIMULATOR keep up, and how many scans did it throw away?
+"""Check every simulated LiDAR scan scheduled between takeoff and LAND/abort.
 
-WHY THIS IS A GATE AND NOT A DIAGNOSTIC: `docs/FLIGHT-ANALYSIS.md` §87 measured that every fence escape of
-round 89 coincides with a mid-flight raycast stall inside `src/sim/lidar_imu.py`:
-
-    tag            cast p50   cast MAX   skipped   outcome
-    kxD-01/02/03      21-22   32-39 ms    0-3      landed (3/3)
-    kxC-01-01         24.9    60.3       1        landed
-    kxC-02-01         24.6   295.0      267       FENCE
-    kxB-01-01         23.8   333.5      175       FENCE
-    kx8-03-01         21.1   425.8      172       FENCE
-    kx8-02-01         20.3   570.1      288       FENCE
-
-A scan whose cast takes 200-570 ms cannot be published, so the node SKIPS it ("windows the truth did not
-cover"), the cloud rate collapses, Super-LIO has to scan-match across a gap, and its world pose diverges
-(yaw steps up to 154 deg were recorded).  The FCU then follows the bad estimate out of the fence -- so the
-sortie's control numbers describe a sensor starvation, not a control problem.
-
-    python3 scripts/lidar_stall.py <LIO_LOGS>/missionA-<tag>
-    -> "cast_max_ms=38.7 skipped=0"   (exit 0 when inside the gate)
-
-Thresholds: a healthy scan costs 20-25 ms and the budget is 100 ms (the 10 Hz scan period), so
-`--cast-max-ms 100` still allows a 4x spike; `--skip-max 20` allows a couple of boundary scans.
+The producer records successful casts, empty casts, and each skipped tick in
+scans.csv. Periodic console reports sample just the most recent cast and are
+available for legacy archives when a log file is explicitly passed.
 """
+
 import argparse
-import os
+import csv
+import json
+import math
+from pathlib import Path
 import re
+import statistics
 import sys
 
 
 def parse(path):
+    """Legacy periodic-log diagnostic, also used by the original accept.py."""
     cast, skip = [], []
-    for ln in open(path, errors="replace"):
-        m = re.search(r"cloud ([\d.]+) Hz.*?cast ([\d.]+) ms, skipped (\d+)", ln)
-        if m:
-            cast.append(float(m.group(2)))
-            skip.append(int(m.group(3)))
+    with open(path, encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            match = re.search(r"cloud ([\d.]+) Hz.*?cast ([\d.]+) ms, skipped (\d+)", line)
+            if match:
+                cast.append(float(match[2]))
+                skip.append(int(match[3]))
     if not cast:
         return None
-    # the first report is the startup sample (cloud 0.5 Hz, cast noise): drop it
-    c = cast[1:] if len(cast) > 2 else cast
-    return dict(cast_max=max(c), cast_p50=sorted(c)[len(c) // 2], skipped=skip[-1], n=len(cast))
+    # The first console report may be a startup sample.
+    costs = cast[1:] if len(cast) > 2 else cast
+    return dict(cast_max=max(costs), cast_p50=statistics.median(costs), skipped=skip[-1], n=len(cast))
+
+
+def scan_report(path, start_us, end_us, period_us):
+    # lidar_imu.py timestamps each window at the exact scheduled start tick.
+    first = ((start_us + period_us - 1) // period_us) * period_us
+    last = (end_us // period_us) * period_us
+    expected = (last - first) // period_us + 1
+    if expected <= 0:
+        raise ValueError("the flight phase contains no scheduled scan ticks")
+
+    costs = []
+    seen = set()
+    skipped = 0
+    with path.open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if not {"t_start_us", "cast_ms", "points", "reason"}.issubset(reader.fieldnames or ()):
+            raise ValueError("scans.csv lacks t_start_us, cast_ms, points or reason")
+        for row in reader:
+            stamp = int(row["t_start_us"])
+            if not start_us <= stamp <= end_us:
+                continue
+            if stamp % period_us or stamp in seen:
+                raise ValueError(f"scans.csv has an off-grid or duplicate tick at {stamp} us")
+            seen.add(stamp)
+            reason = row["reason"]
+            cost, points = float(row["cast_ms"]), int(row["points"])
+            if reason in ("ok", "empty"):
+                if not math.isfinite(cost) or cost < 0 or points < 0 or (points == 0) != (reason == "empty"):
+                    raise ValueError(f"scans.csv has an invalid cast at {stamp} us")
+                costs.append(cost)
+            elif reason not in ("behind", "truth_hole") or cost != -1 or points != 0:
+                raise ValueError(f"scans.csv has an invalid skip at {stamp} us")
+            skipped += reason != "ok"
+
+    return {
+        "cast_p50_ms": statistics.median(costs) if costs else None,
+        "cast_max_ms": max(costs) if costs else None,
+        "skipped": skipped,
+        "expected_ticks": expected,
+        "recorded_ticks": len(seen),
+        "source": "scans.csv",
+    }
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("run")
-    ap.add_argument("--cast-max-ms", type=float, default=100.0)
-    ap.add_argument("--skip-max", type=int, default=20)
-    ap.add_argument("--json", action="store_true")
-    a = ap.parse_args()
-    p = os.path.join(a.run, "lidar_imu.log") if os.path.isdir(a.run) else a.run
-    r = parse(p)
-    if r is None:
-        print("n/a")
-        return 2
-    ok = (r["cast_max"] <= a.cast_max_ms) and (r["skipped"] <= a.skip_max)
-    if a.json:
-        print('{"cast_max_ms": %.1f, "cast_p50_ms": %.1f, "skipped": %d, "ok": %s}'
-              % (r["cast_max"], r["cast_p50"], r["skipped"], "true" if ok else "false"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run", type=Path)
+    parser.add_argument("--scan-hz", type=float, default=10.0)
+    parser.add_argument("--cast-max-ms", type=float, default=100.0)
+    parser.add_argument("--skip-max", type=int, default=20)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    if not math.isfinite(args.scan_hz) or not 0 < args.scan_hz <= 1e6:
+        parser.error("--scan-hz must be positive and no greater than 1000000")
+
+    try:
+        if args.run.is_dir():
+            from score_sitl import phase_records
+
+            _, start, end, _, _ = phase_records(args.run / "phase.csv")
+            result = scan_report(args.run / "scans.csv", round(start * 1e6), round(end * 1e6),
+                                 int(1e6 / args.scan_hz))
+            coverage_ok = result["recorded_ticks"] == result["expected_ticks"]
+            if not coverage_ok:
+                result["error"] = "scans.csv is missing scheduled scan ticks in the flight phase"
+        else:
+            legacy = parse(args.run)
+            if legacy is None:
+                raise ValueError("no periodic LiDAR report in the supplied log")
+            result = {"cast_p50_ms": legacy["cast_p50"], "cast_max_ms": legacy["cast_max"],
+                      "skipped": legacy["skipped"], "source": "periodic_log"}
+            coverage_ok = True
+    except (OSError, TypeError, ValueError) as error:
+        result = {"error": str(error)}
+        coverage_ok = False
+
+    max_cost = result.get("cast_max_ms")
+    if coverage_ok and max_cost is None:
+        result["error"] = "no casts recorded in the flight phase"
+    ok = (coverage_ok and max_cost is not None and max_cost <= args.cast_max_ms
+          and result["skipped"] <= args.skip_max)
+    result["ok"] = ok
+    if args.json:
+        print(json.dumps(result, allow_nan=False))
     else:
-        print("cast_p50_ms=%.1f cast_max_ms=%.1f skipped=%d" % (r["cast_p50"], r["cast_max"], r["skipped"]))
-    return 0 if ok else 1
+        p50 = result.get("cast_p50_ms")
+        parts = []
+        if p50 is not None:
+            parts += [f"cast_p50_ms={p50:.3f}", f"cast_max_ms={max_cost:.3f}"]
+        if "skipped" in result:
+            parts.append(f"skipped={result['skipped']}")
+        if "expected_ticks" in result:
+            parts.append(f"coverage={result['recorded_ticks']}/{result['expected_ticks']} ticks")
+        if "error" in result:
+            parts.append(result["error"])
+        print(" ".join(parts))
+    return 0 if ok else 2 if "error" in result else 1
 
 
 if __name__ == "__main__":

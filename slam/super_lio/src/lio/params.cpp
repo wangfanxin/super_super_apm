@@ -50,6 +50,9 @@ namespace LI2Sup{
   int g_kf_type = 1;                // 1: ESKF, 2: InESKF
   int g_kf_max_iterations = 4;
   bool g_kf_align_gravity = true;
+  double g_kf_imu_init_duration_s = 0.0;
+  bool g_kf_level_with_launch_floor = false;
+  bool g_kf_track_level_floor = false;
   double g_kf_quit_eps;
 
   /// submap 

@@ -65,6 +65,8 @@ class World:
     z_split: float | None = None
     raw_pillars: np.ndarray = field(default_factory=lambda: np.zeros((0, 5)))
     trunks: np.ndarray = field(default_factory=lambda: np.zeros((0, 6)))
+    # Rows are (x, y, half_x, half_y, yaw_rad, z0, z1) for height-varying columns.
+    rect_prisms: np.ndarray = field(default_factory=lambda: np.zeros((0, 7)))
 
     # pillars: rows of (x, y, r, z0, z1)  -- the CYLINDER part of each trunk
     # boxes  : rows of (x, y, h, z0, z1)  -- the SQUARE part below z_split (h = half side)
@@ -72,7 +74,7 @@ class World:
     #          loop iteration instead of two.  h <= 0 means "no square part" (the trunk is a cylinder
     #          through its whole height); that is what keeps a world without `pillar_geometry` bit-for-bit
     #          the old behaviour.
-    # raw_pillars keeps what the file said, so a renderer can draw the whole trunk.
+    # raw_pillars keeps legacy pillar rows and the bounding radius and height of segmented pillars.
 
     def __post_init__(self):
         """Derive `trunks` from `pillars`/`boxes` when a caller built a World by hand.
@@ -101,8 +103,6 @@ class World:
             d = yaml.safe_load(fh)
         arena = d.get("arena", {}) or {}
         pl = d.get("pillars", []) or []
-        arr = np.array([[p["x"], p["y"], p["r"], p.get("z0", 0.0), p.get("z1", 4.0)] for p in pl],
-                       dtype=float) if pl else np.zeros((0, 5))
         # SPEC S2 (round 81): the trunk is a 0.2 m SQUARE below z_split and a 0.2 m-diameter CYLINDER
         # above it.  The mission flies at 2.0 m, i.e. through the square, so a cylinder-only world would
         # let the lidar see 0.04 m of extra room on every corner.  Split each trunk into two primitives;
@@ -110,10 +110,33 @@ class World:
         geo = d.get("pillar_geometry") or {}
         z_split = geo.get("z_split")
         z_split = None if z_split is None else float(z_split)
-        cyl, box, trunks, obbs = [], [], [], []
-        for idx, (x, y, r, z0, z1) in enumerate(arr):
+        cyl, box, trunks, obbs, rect_prisms, raw = [], [], [], [], [], []
+        for idx, p in enumerate(pl):
+            x, y = float(p["x"]), float(p["y"])
+            yaw_deg = p.get("yaw_deg")
+            if "segments" in p:
+                try:
+                    segments = np.asarray(
+                        [[s["z0"], s["z1"], s["half_x"], s["half_y"]] for s in p["segments"]],
+                        dtype=float,
+                    ).reshape(-1, 4)
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ValueError(f"pillar {idx}: invalid segments; use z0, z1, half_x and half_y") from exc
+                yaw = math.radians(float(yaw_deg or 0.0))
+                if not (len(segments) and np.isfinite(segments).all()
+                        and np.isfinite([x, y, yaw]).all()
+                        and np.all(segments[:, 1] > segments[:, 0])
+                        and np.all(segments[:, 2:] > 0.0)
+                        and np.allclose(segments[:-1, 1], segments[1:, 0], atol=1e-6, rtol=0)):
+                    raise ValueError(f"pillar {idx}: segments need finite positive widths and contiguous heights")
+                for z0, z1, hx, hy in segments:
+                    rect_prisms.append((x, y, hx, hy, yaw, z0, z1))
+                radius = np.hypot(segments[:, 2], segments[:, 3]).max()
+                raw.append((x, y, radius, segments[0, 0], segments[-1, 1]))
+                continue
+            r, z0, z1 = float(p["r"]), float(p.get("z0", 0.0)), float(p.get("z1", 4.0))
+            raw.append((x, y, r, z0, z1))
             h = float(geo.get("box_half_side_m", r)) if z_split is not None else 0.0
-            yaw_deg = pl[idx].get("yaw_deg") if idx < len(pl) else None
             has_yaw = (yaw_deg is not None) and (z_split is not None) and (z0 < z_split) and (h > 0.0)
             if has_yaw:
                 # the square section is an oriented box; the upper cylinder keeps its own primitive
@@ -136,13 +159,17 @@ class World:
                      walls=arena.get("walls"), pad=d.get("pad"),
                      pillars=(np.array(cyl, dtype=float) if cyl else np.zeros((0, 5))),
                      boxes=(np.array(box, dtype=float) if box else np.zeros((0, 5))),
-                     z_split=z_split, raw_pillars=arr,
+                     z_split=z_split, raw_pillars=np.asarray(raw, dtype=float).reshape(-1, 5),
                      trunks=(np.array(trunks, dtype=float) if trunks else np.zeros((0, 6))),
-                     obbs=(np.array(obbs, dtype=float) if obbs else np.zeros((0, 6))))
+                     obbs=(np.array(obbs, dtype=float) if obbs else np.zeros((0, 6))),
+                     rect_prisms=np.asarray(rect_prisms, dtype=float).reshape(-1, 7))
 
     def bounds(self):
         if self.walls:
             return (self.walls["x"][0], self.walls["x"][1], self.walls["y"][0], self.walls["y"][1])
+        if len(self.rect_prisms):
+            xy = np.concatenate((self.rect_prisms[:, :2], self.raw_pillars[:, :2], self.pillars[:, :2]))
+            return (xy[:, 0].min() - 2, xy[:, 0].max() + 2, xy[:, 1].min() - 2, xy[:, 1].max() + 2)
         if len(self.pillars):
             return (self.pillars[:, 0].min() - 2, self.pillars[:, 0].max() + 2,
                     self.pillars[:, 1].min() - 2, self.pillars[:, 1].max() + 2)
@@ -183,9 +210,11 @@ def default_pattern_path() -> str | None:
     """
     candidates = [
         os.environ.get("LIO_PATTERN"),
+        os.environ.get("MID360_PATTERN"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pattern", "mid360_pattern.csv"),
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "mid360_pattern.csv"),
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "scan_mode", "mid360.csv"),
-        _os.environ.get("MID360_PATTERN", _DSH + "/harness/sim/mid360_pattern.csv"),
+        _DSH + "/harness/sim/mid360_pattern.csv",
         os.path.expanduser("~/lio_avoid/sim/mid360_pattern.csv"),
     ]
     for c in candidates:
@@ -434,9 +463,14 @@ def cast(origin: np.ndarray, R: np.ndarray, rays: np.ndarray, world: World, *,
         best_t = _cast_trunks(o, d, world.trunks, world.z_split, best_t, prune)
     if len(getattr(world, "obbs", ())) > 0:                 # M1: yawed square sections
         if flat:
-            best_t = _cast_obbs_flat(o, d, world.obbs, best_t)
+            best_t = _cast_obbs_banded(o, d, world.obbs, best_t)
         else:
             best_t = _cast_obbs(o, d, world.obbs, best_t)
+    if len(world.rect_prisms):
+        if flat:
+            best_t = _cast_obbs_banded(o, d, world.rect_prisms, best_t)
+        else:
+            best_t = _cast_obbs(o, d, world.rect_prisms, best_t)
 
     good = np.isfinite(best_t) & (best_t >= rmin) & (best_t <= rmax)
     t = best_t[good].astype(np.float64)
@@ -856,11 +890,31 @@ def _cast_trunks_flat(o, d, trunks, z_split, best_t):
     return best_t
 
 
-def _cast_obbs_flat(o, d, obbs, best_t):
-    """M1 flat caster: yawed square sections as one flattened (box, ray) pair list.
+def _cast_obbs_banded(o, d, obbs, best_t):
+    """Filter reachable height bands before expanding dense prism/ray pairs."""
+    if len(obbs) <= 512:
+        return _cast_obbs_flat(o, d, obbs, best_t)
+    obbs = np.asarray(obbs, dtype=np.float32)
+    bands, group = np.unique(obbs[:, -2:], axis=0, return_inverse=True)
+    if not 2 <= len(bands) <= 24:
+        return _cast_obbs_flat(o, d, obbs, best_t)
 
-    Same construction as _cast_trunks_flat (azimuth windows -> pair list -> one vectorised pass ->
-    per-ray min via sort/reduceat), because the per-box Python loop (_cast_obbs) measured 75 -> 273 ms
+    origin_z, direction_z = o[:, 2], d[:, 2]
+    with np.errstate(invalid="ignore"):
+        end_z = np.where(direction_z == 0.0, origin_z, origin_z + best_t * direction_z)
+    low_z = np.minimum(origin_z, end_z) - np.float32(0.0001)
+    high_z = np.maximum(origin_z, end_z) + np.float32(0.0001)
+    for i, (band_lo, band_hi) in enumerate(bands):
+        reachable = np.flatnonzero((low_z <= band_hi) & (high_z >= band_lo))
+        if len(reachable):
+            best_t[reachable] = _cast_obbs_flat(o[reachable], d[reachable], obbs[group == i], best_t[reachable])
+    return best_t
+
+
+def _cast_obbs_flat(o, d, obbs, best_t):
+    """Yawed square or rectangular sections as one flattened (box, ray) pair list.
+
+    Same pair construction as _cast_trunks_flat, because the per-box Python loop (_cast_obbs) measured 75 -> 273 ms
     on the 522-trunk world while the flat trunk caster is ~10.7 ms per scan.  The only extra maths here
     is rotating each pair's origin/direction into the box frame by -yaw before the 3-axis slab test.
     """
@@ -872,8 +926,13 @@ def _cast_obbs_flat(o, d, obbs, best_t):
         return best_t
     obbs = np.asarray(obbs, dtype=np.float32)
     n = len(d)
-    cx, cy, hh, yaw, z0, z1 = (obbs[:, i] for i in range(6))
-    Rmax = hh * np.float32(np.sqrt(2.0))
+    if obbs.shape[1] == 6:
+        cx, cy, hx, yaw, z0, z1 = obbs.T
+        hy = hx
+        Rmax = hx * np.float32(np.sqrt(2.0))
+    else:
+        cx, cy, hx, hy, yaw, z0, z1 = obbs.T
+        Rmax = np.hypot(hx, hy)
 
     az = np.arctan2(d[:, 1], d[:, 0])
     order = np.argsort(az)
@@ -925,9 +984,33 @@ def _cast_obbs_flat(o, d, obbs, best_t):
     pos = starts + offs
     rid = order[pos]
 
-    cxp = cx[bk]; cyp = cy[bk]; hp = hh[bk]; yp = yaw[bk]
+    # Ignore pairs that cannot beat the current hit or intersect this layer's height.
+    # The horizontal lower bound includes the whole scan's spread and the prism's circumradius.
+    xy_speed = np.hypot(d[:, 0], d[:, 1])
+    epsilon = np.float32(0.0001)
+    entry = np.maximum(near[bk] - Rmax[bk] - epsilon, np.float32(0.0))
+    entry /= np.maximum(xy_speed[rid] + np.float32(1e-6), np.float32(1e-6))
+    ray_end = best_t[rid]
+    oz = o[rid, 2]
+    dz = d[rid, 2]
+    z_entry = oz + entry * dz
+    # An unbounded ray can only cross heights in the direction of its z derivative.
+    with np.errstate(invalid="ignore"):
+        z_end = oz + ray_end * dz
+    z_end = np.where(dz == 0.0, oz, z_end)
+    allowed = ((entry <= ray_end + epsilon) &
+               (np.maximum(z_entry, z_end) >= z0[bk] - epsilon) &
+               (np.minimum(z_entry, z_end) <= z1[bk] + epsilon))
+    if not allowed.any():
+        return best_t
+    bk = bk[allowed]
+    rid = rid[allowed]
+    total = len(bk)
+
+    cxp, cyp, hxp, hyp = cx[bk], cy[bk], hx[bk], hy[bk]
     z0p = z0[bk]; z1p = z1[bk]
-    c = np.cos(yp); sn = np.sin(yp)
+    c = np.cos(yaw)[bk]
+    sn = np.sin(yaw)[bk]
     ox = o[rid, 0] - cxp
     oy = o[rid, 1] - cyp
     oz = o[rid, 2]
@@ -941,8 +1024,8 @@ def _cast_obbs_flat(o, d, obbs, best_t):
     thi = np.full(total, INF, dtype=np.float32)
     with np.errstate(divide="ignore", invalid="ignore"):
         for oh, dh, lo_, hi_ in (
-                (lox, ldx, -hp, hp),
-                (loy, ldy, -hp, hp),
+                (lox, ldx, -hxp, hxp),
+                (loy, ldy, -hyp, hyp),
                 (oz, dz, z0p, z1p)):
             ta = (lo_ - oh) / dh
             tb = (hi_ - oh) / dh
@@ -956,17 +1039,7 @@ def _cast_obbs_flat(o, d, obbs, best_t):
             thi = np.minimum(thi, a_hi)
     t = np.where(tlo > np.float32(0.0), tlo, thi)
     ok = (thi >= tlo) & (thi > np.float32(0.0)) & (t > np.float32(0.0))
-    if not ok.any():
-        return best_t
-    rh = rid[ok]
-    th = np.minimum(t[ok], best_t[rh]) if False else t[ok]
-    srt = np.argsort(rh, kind="stable")
-    rh = rh[srt]; th = th[srt]
-    first = np.flatnonzero(np.r_[True, rh[1:] != rh[:-1]])
-    mins = np.minimum.reduceat(th, first)
-    rr_idx = rh[first]
-    better = mins < best_t[rr_idx]
-    best_t[rr_idx[better]] = mins[better]
+    np.minimum.at(best_t, rid[ok], t[ok])
     return best_t
 
 
@@ -1003,7 +1076,7 @@ def _cast_boxes(o, d, boxes, best_t):
 
 
 def _cast_obbs(o, d, obbs, best_t):
-    """Yawed square sections (M1 feature worlds): ray vs an oriented box.
+    """Reference ray cast over yawed square or rectangular sections.
 
     Same slab maths as _cast_boxes, but the ray is first rotated into the box frame by -yaw around z.
     One box at a time, vectorised over rays -- 522 boxes x 10k rays is ~30-50 ms single-threaded on this
@@ -1013,7 +1086,9 @@ def _cast_obbs(o, d, obbs, best_t):
     if len(obbs) == 0:
         return best_t
     n = len(d)
-    for cx, cy, h, yaw, z0, z1 in obbs:
+    if obbs.shape[1] == 6:
+        obbs = np.insert(obbs, 3, obbs[:, 2], axis=1)
+    for cx, cy, hx, hy, yaw, z0, z1 in obbs:
         c, sn = math.cos(float(yaw)), math.sin(float(yaw))
         ox, oy = o[:, 0] - cx, o[:, 1] - cy
         dx, dy = d[:, 0], d[:, 1]
@@ -1021,7 +1096,7 @@ def _cast_obbs(o, d, obbs, best_t):
         ldx, ldy = c * dx + sn * dy, -sn * dx + c * dy
         tlo = np.full(n, -np.inf)
         thi = np.full(n, np.inf)
-        for oo, dd, lo, hi in ((lox, ldx, -h, h), (loy, ldy, -h, h), (o[:, 2], d[:, 2], z0, z1)):
+        for oo, dd, lo, hi in ((lox, ldx, -hx, hx), (loy, ldy, -hy, hy), (o[:, 2], d[:, 2], z0, z1)):
             with np.errstate(divide="ignore", invalid="ignore"):
                 ta = (lo - oo) / dd
                 tb = (hi - oo) / dd
@@ -1081,6 +1156,8 @@ def cast_full(origin: np.ndarray, R: np.ndarray, rays: np.ndarray, world: World,
         best_t = _cast_boxes(o, d, world.boxes, best_t)
     if len(getattr(world, "obbs", ())) > 0:
         best_t = _cast_obbs(o, d, world.obbs, best_t)
+    if len(world.rect_prisms):
+        best_t = _cast_obbs(o, d, world.rect_prisms, best_t)
     good = np.isfinite(best_t) & (best_t >= rmin) & (best_t <= rmax)
     t = best_t[good]
     return o[good] + t[:, None] * d[good], t
@@ -1101,6 +1178,7 @@ def brute_force(origin: np.ndarray, R: np.ndarray, rays: np.ndarray, world: Worl
     n = min(limit, len(rays))
     o_all, R_all = as_per_ray_pose(origin, R, len(rays))
     out = np.full(n, np.inf)
+    oriented = np.concatenate((np.insert(world.obbs, 3, world.obbs[:, 2], axis=1), world.rect_prisms))
     for i in range(n):
         az, el = float(rays[i, 0]), float(rays[i, 1])
         origin_i = o_all[i]
@@ -1167,14 +1245,14 @@ def brute_force(origin: np.ndarray, R: np.ndarray, rays: np.ndarray, world: Worl
             t = t_lo if t_lo > 0 else t_hi
             if 0 < t < best:
                 best = t
-        for cx, cy, h, yaw, z0, z1 in getattr(world, "obbs", ()):
+        for cx, cy, hx, hy, yaw, z0, z1 in oriented:
             # M1 reference: rotate the ray into the box frame, then the same hand-written slab test
             c, sn = math.cos(float(yaw)), math.sin(float(yaw))
             ox, oy = origin_i[0] - cx, origin_i[1] - cy
             lo_x, lo_y = c * ox + sn * oy, -sn * ox + c * oy
             ld_x, ld_y = c * d[0] + sn * d[1], -sn * d[0] + c * d[1]
             t_lo, t_hi = -math.inf, math.inf
-            for oo, dd, lo, hi in ((lo_x, ld_x, -h, h), (lo_y, ld_y, -h, h),
+            for oo, dd, lo, hi in ((lo_x, ld_x, -hx, hx), (lo_y, ld_y, -hy, hy),
                                    (origin_i[2], d[2], z0, z1)):
                 if abs(dd) < 1e-12:
                     if not (lo <= oo <= hi):
@@ -1232,8 +1310,7 @@ def main() -> int:
     ap.add_argument("--scale", action="store_true",
                     help="timing versus pillar count (the forest gets dense)")
     ap.add_argument("--pos", default="0,0,3.2", help="sensor origin x,y,z")
-    ap.add_argument("--pattern", default=os.path.join(os.path.dirname(__file__),
-                                                      "mid360_pattern.csv"))
+    ap.add_argument("--pattern", default=default_pattern_path())
     args = ap.parse_args()
 
     w = World.load(args.world)
@@ -1365,9 +1442,9 @@ def main() -> int:
     # The lidar's fan is defined about the SENSOR axis, and the sensor keeps the real drone's
     # 45 deg nose-down mount, so R_world_sensor = R_world_body @ R_body_sensor.
     R = rpy_to_R(0.0, 0.0, 0.0) @ make_mount_rotation(mount)
-    pts, rng = cast(np.array([x, y, z]), R, rays, w)
-    print("world   : %d pillars, floor %.1f, ceiling %s, walls %s"
-          % (len(w.pillars), w.floor_z, w.ceiling_z, bool(w.walls)))
+    pts, rng = cast(np.array([x, y, z]), R, rays, w, flat=True)
+    print("world   : %d pillars (%d rectangular segments), floor %.1f, ceiling %s, walls %s"
+          % (len(w.raw_pillars), len(w.rect_prisms), w.floor_z, w.ceiling_z, bool(w.walls)))
     print("pattern : %s (%d rays)" % (src, len(rays)))
     if times is not None and len(times) > 1:
         print("timing  : per-point offsets %.6f .. %.6f s (median step %.1f us)"
@@ -1389,11 +1466,18 @@ def main() -> int:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
+        from matplotlib.patches import Polygon
         x0, x1, y0, y1 = w.bounds()
         fig, ax = plt.subplots(1, 2, figsize=(13, 5.4))
         ax[0].scatter(pts[:, 0], pts[:, 1], s=0.4, c=pts[:, 2], cmap="viridis")
         for cx, cy, r, _, _ in w.pillars:
             ax[0].add_patch(plt.Circle((cx, cy), r, color="k", fill=False, lw=1.2))
+        for cx, cy, hx, hy, yaw, z0, z1 in w.rect_prisms:
+            if z0 <= z < z1:
+                c, s = math.cos(yaw), math.sin(yaw)
+                corners = np.array([[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]])
+                corners = corners @ np.array([[c, s], [-s, c]]) + [cx, cy]
+                ax[0].add_patch(Polygon(corners, color="k", fill=False, lw=0.9))
         ax[0].plot(x, y, "r*", ms=14, label="sensor")
         ax[0].set_xlim(x0, x1); ax[0].set_ylim(y0, y1); ax[0].set_aspect("equal")
         ax[0].set_xlabel("East (m)"); ax[0].set_ylabel("North (m)")

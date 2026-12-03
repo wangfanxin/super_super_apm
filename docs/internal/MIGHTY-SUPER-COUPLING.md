@@ -1,69 +1,29 @@
-# MIGHTY × SUPER 子模块级耦合分析（2026-12-02，待 owner 审阅）
+# MIT MIGHTY 与 SUPER 的重规划对照提案
 
-> 目的：不用"二选一"，而是从两边**每个内部子模块**的角度说清楚能不能、怎么紧密耦合。
-> 依据：MIGHTY 论文 arXiv:2511.10822（RA-L 2026）、官方仓库 mit-acl/mighty（README/config/代码树，2026-12-02 抓取）；
-> SUPER 的本地代码（hku_super/rog_map、hku_super/super_planner，以及我们已接的 PVA 薄层）+ SUPER 论文 Sci. Robotics 2025。
+2026-12-02 · 方案备忘录。当前工作区运行 Super-LIO、ROG-Map、SUPER、PVA 薄层和 ArduPilot SITL。MIGHTY 尚未接入。提案评估 **相同观测、走廊、飞行高度和 2 m/s 档下，Hermite 能否减少局部重规划耗时，同时保持净空、连续过点和跟踪精度**。日常仿真继续由 SUPER 生成唯一一套飞控指令。
 
-## 0. 结论先行
-1. **可以紧耦合，而且应该是紧耦合**：两者是同一类"软约束轨迹优化器"，但子模块切分不同：
-   - SUPER = **ROG-Map（滚动占据栅格）+ A*/CIRI + 安全走廊(SFC) + MINCO（形状+时间联合）+ 探索/备份双轨迹 + FSM**
-   - MIGHTY = **局部 voxel 地图 + A*_heat（heat map 动态障碍全局搜索）+ DecompROS2 安全走廊 + quintic Hermite（p,v,a+时长联合，闭式梯度 L-BFGS）+ 动态障碍预测/热管 + term_goal 任务接口**
-2. 建议分工（按"谁最擅长"）：
-   - **地图唯一真相源 = SUPER 的 ROG-Map**（已和 FAST-LIO/我们的 LIO 接通、有 unk_inflation/净空调速调参）；
-   - **全局任务/全局时间最优/安全备份 = SUPER**（双轨迹是它不可替代的强项）；
-   - **高频局部重规划 + 航点插入 + 动态障碍 = MIGHTY Hermite**（局部高阶导数可控、加 knot 即插航点、L-BFGS 快、动态障碍栈完整）；
-   - **跟踪层 = 我们已建的 PVA 一致性层**（后续 MPPI）。
-3. 三种耦合级别：**L2（条件接管，最小改动，先做）→ L1（并行双后端，共用地图/走廊）→ L3（全量替换，不建议现在做）**。
+## 可以借鉴的机制
 
-## 1. 子模块逐项对照与耦合建议
+- **连续换规划。** HKU 原版 SUPER 已从当前执行轨迹的未来时刻取状态，用旧前缀拼接新多项式。项目的低速配置以 `splice` 换手，接缝前视 0.15 s，求解预算 0.12 s。固定高度路径启用机体净空检查及停车恢复，配置中的通用三维 backup 关闭。 [HKU 上游取接缝状态](https://github.com/hku-mars/SUPER/blob/2ad3419c127a617c6d7df6925e81a14175a9c096/super_planner/src/super_core/super_planner.cpp#L494-L498) · [HKU 上游拼接旧前缀](https://github.com/hku-mars/SUPER/blob/2ad3419c127a617c6d7df6925e81a14175a9c096/super_planner/src/super_core/super_planner.cpp#L698-L727) · [本项目配置](../../hku_super/config/super_planner_sitl_2ms.yaml)
+- **按真实提交记录重规划。** MIGHTY 根据近期求解耗时在旧队列里选择接缝，保留旧队列到接缝点，新队列从下一采样时刻开始。其轨迹消息带重规划 ID，方便区分航点改变和同一航点内的轨迹更新。固定版本的迟到分支会保留旧执行队列，仍能返回成功并发布候选轨迹。对照记录应以实际替换执行轨迹时生成的 ID 为准，并分别记下求解成功、迟到、拒绝和停车恢复。 [MIGHTY 接缝选择](https://github.com/mit-acl/mighty/blob/a21dcd5dd9367a8db32171857ae68f16b2baf521/src/mighty/mighty.cpp#L401-L450) · [队列提交](https://github.com/mit-acl/mighty/blob/a21dcd5dd9367a8db32171857ae68f16b2baf521/src/mighty/mighty.cpp#L1376-L1412) · [轨迹消息](https://github.com/mit-acl/mighty/blob/a21dcd5dd9367a8db32171857ae68f16b2baf521/src/mighty/mighty_node.cpp#L2912-L2936)
+- **比较优化器时保留任务语义。** 五次 Hermite 可直接优化节点位置、速度、加速度和段时间。上游 `/term_goal` 更新单个终点。连续航点、过点顺序、拐角速度及固定高度仍由项目任务层和终端条件表达。论文表 III 中，2 m/s 档 MIGHTY 与 GCOPTER 的行程时间为 11.0 与 12.6 s，求解为 9.3 与 9.8 ms，jerk 积分为 17.2 与 7.9 m/s²。这个取舍需要在本项目的地图和 ArduPilot 上实测。 [终点接口](https://github.com/mit-acl/mighty/blob/a21dcd5dd9367a8db32171857ae68f16b2baf521/src/mighty/mighty_node.cpp#L1962-L2031) · [MIGHTY 论文表 III](https://arxiv.org/html/2511.10822v3#S4.SS4)
 
-| 子模块 | SUPER（本地事实/参数） | MIGHTY（论文/仓库事实/参数） | 结论/耦合方式 |
-|---|---|---|---|
-| 点云/地图 | `rog_map_ros2.hpp: class ROGMapROS : public ROGMap`；滚动占据栅格、raycast 更新、z-split 柱（box<2.1/cyl>） | 局部 voxel 地图 `mighty_map_res 0.15 m`、窗口 `initial_wdx/wdy/wdz=20/20/3 m` 居中滑动；多机用 `acl-mapping` 共享地图；`hgp/map_util.hpp` 是地图接口 | **保留 ROG-Map 为唯一 map owner**，给 MIGHTY 提供 0.15 m 局部 voxel/ESDF 快照；不让两边各自维护地图（会漂移） |
-| 未知区 | `unk_inflation_en`（可开）；薄层还有净空调速/感知降速 | `w_unknown`（默认0）、`static_heat_apply_on_unknown=false`、`sfc_use_unknown_as_obstacle=false`、`use_free_start` 等 | 可把 MIGHTY 的 unknown 代价字段接到 ROG-Map 的 unknown 栅格上；默认沿用 SUPER 的 unk_inflation（我们验证过） |
-| 全局搜索 | `super_core/astar.cpp` + `ciri.cpp`；`replan_rate: 10 Hz`、`receding_dis 1.0`、`replan_forward_dt 0.1`、`guide_cache_en` 可关 | `global_planner: astar_heat`（可选 sjps）；`inflation_hgp 0.45 m`；**heat map**：静态边界热 + 动态障碍 reachability blob/轨迹热管（`heat_alpha0/1`、`heat_Hmax`、`heat_tau_ratio`）；LoS 捷径 + Laplacian 平滑（`smooth_iterations 50`） | 两者功能重叠。**全局路由仍由 SUPER 拥有**（A*+CIRI+SFC 已验证），MIGHTY 的 heat 作为"动态障碍代价插件"或局部层；若要换全局，需重接 SFC/走廊 |
-| 安全走廊 | `CorridorGenerator`+`CIRI`（SFC）→ MINCO 的硬/软约束 | DecompROS2 生成 SFC；`local_box_size [3,3,3]`、`use_shrunk_box`、`sfc_use_unknown_as_obstacle` | 可共用同一走廊生成器；**建议以 SUPER 的 SFC 为主**（已验证），把走廊框传给 MIGHTY 局部器（需适配其 corridor 输入） |
-| 轨迹表示 | MINCO：多段多项式，waypoint 位置+每段时长联合优化；系数由带式线性系统全局耦合（"waypoint propagation"） | **quintic Hermite**：knot 上 (p,v,a) + 每段时长都是决策变量；段间 C² 自动连续；可选 Bézier 评估提高求值效率 | **MIGHTY 的 Hermite 天生适合"插航点/局部改形"**（加 knot 不传播到其他段）；SUPER 的 MINCO 更适合"全局时间最优"。→ 全局/备份=MINCO，局部/插点=Hermite |
-| 优化器 | L-BFGS（自研），走廊/动力学多为**硬约束**或罚函数 | L-BFGS（参考 GCOPTER 实现），**软约束 hinge 惩罚**（`dyn_constr_vel/acc/jerk_weight`、`dynamic_weight`、`stat_weight`、`time_weight`） | 求解器可共享/统一权重调度；但"硬 vs 软"语义不同 → 切换必须加外层安全认证（见 SafetyArbiter） |
-| 动态障碍 | 无预测/无热管（静态图 + unknown inflate，必要时降速） | 完整：聚类 + 自适应 KF（`use_adaptive_kf`）+ 预测（`prediction_horizon 3 s`）+ heat tube（`dyn_heat_tube_radius_m`、`dyn_base_inflation_m`、`dynamic_as_occupied_current`）+ `dynus_interfaces` | MIGHTY 的动态障碍栈可直接作为 SUPER 的"插件层"（未来人群/多机场景） |
-| 重规划触发 | 固定 10 Hz（`replan_rate`），每次带 `replan_forward_dt 0.1`；`replan_time_limit 0.35 s`；`guide_cache` 可关 | 节点内 replan 循环 + `horizon 15 m`、`goal_seen_radius 5 m`；多机场景"约每秒重规划"（README）；`num_replanning_before_adapt`、k 值自适应 | SUPER 10 Hz 的间隙正是我们"首见柱子贴柱（W4/Q2 残差）"的原因；**MIGHTY 高频局部器可补这个间隙** |
-| 航点/任务 | `mission_planner` + `Fsm`（`fsm.cpp`）；薄层 pacer 从 world/mission 读航点（`world_tour`），支持 goal PVA/via、PASS_BY/角点速度列表等 | `flight_mode: terminal_goal`；goal 回调（RViz/term_goal）随时换目标；`relocate_occupied_goal`（目标在障碍里自动挪到最近自由格）；**`use_free_start`（起点被占时释放起点 voxel）**；探索模式还有 frontier manager | **航点插入能力用 MIGHTY**：把 pacer 的航点/临时绕行点以 MIGHTY term_goal 注入；`use_free_start` 正好解决我们 SUPER 的 `PlanFromRest: start deeply occupied` |
-| 安全/备份 | **双轨迹**：探索轨 + backup 轨（切换时刻 ts 也优化）；`handover_policy` | 单轨迹 + 每周期重规划 + SFC；无显式 backup | **保留 SUPER backup 作为最后防线**；MIGHTY 候选轨迹先过 SUPER 的 collision/feasibility 认证，失败则回退 committed/backup |
-| 控制器接口 | 输出 position_cmd(p,v,a,yaw)（我们已接 PVA 薄层 → 固件） | 输出轨迹/MPC path（UAV 依赖 PX4 低层；地面有 20 Hz MPC 跟踪器） | 两者输出都**统一采样成 PVA**（现有一致性投影 `BRIDGE_PVA_CONSISTENT`），未来统一换 MPPI |
-| 多机 | 单机 | `peer_tracker`、`/trajs` 去冲突、acl-mapping 地图共享、formation 代价、ground 编队 | 未来多机可直接借 MIGHTY 的 peer/traj 通道 |
-| 计算/平台 | NUC i7 + OMMPC（控制闭源）；10 Hz 规划 + 0.35 s 预算 | NUC13 + Livox Mid-360 + DLIO；Hermite 求解比基线快 9.3%、行程时间少 13.1%；全栈开源 | MIGHTY 适合做"高频局部层"；SUPER 保留全局 + 备份 |
-| 开源/可控性 | 只有规划器开源（控制模块 TODO/不开源） | 规划器 + 仿真 + 多机 + 地面控制全开源（RA-L code） | 长期升级（MPPI/几何控制）MIGHTY 生态更可控 |
+## 已有纯 SUPER 对照样本
 
-## 2. 三种耦合架构（含工作项与风险）
+| 已完成回合 | 到点与净空 | 跟踪与速度 |
+| --- | --- | --- |
+| 六边形 `native-pos22-hex-a` → `level-hex-a`，同一地图 | 均 8/8。最小机体净空 +0.002 → −0.042 m，新回合 56 个接触样本 | 3D 跟踪误差 P90 0.202 → 0.144 m。第 3、6 航点附近的峰值 0.630/0.653 → 0.184/0.198 m |
+| 开放 100 m 直道 `level-open-b` | 3/3，0 接触，通过 | 3D 跟踪误差 P90 0.161 m。真值中段速度峰值 2.367 m/s，最快 10%、50%、90% 的速度下限分别为 2.028、0.955、0.862 m/s |
+| 密柱 100 m 直道 `level-dense-a` 和密柱矩形 `level-rect-a` | 分别 2/3、1/6，均未完成。直道按 0.18 m 半径复算无接触，按 0.225 m 旋翼包络复算最小净空 −0.020 m | 用于检验候选轨迹能否完成绕行，以及失败后停车和恢复是否有进展 |
+| 824 柱密柱直道 `level-dense-c` | 3/3 并落地。0.225 m 包络下有 5 段接触，最小净空 −0.119 m | 真值高度误差 P90 0.019 m。最差时下发轨迹仍有 +0.074 m 净空，LIO 比真值北偏 0.136 m |
+| 824 柱窄柱直道 `level-dense-i20narrow` → `level-dense-i20h6`，两轮地图膨胀均为 0.20 m | 12 m 前视在北向 86.16 m 超时。6 m 前视 3/3 并落地，0.225 m 包络共 3 段接触，最小净空 −0.0086 m | 6 m 前视的 100 m 主航段用时约 119 s，真值高度误差 P90 0.024 m。最深接触时，下发参考对该柱还有 0.144 m 净空，实际水平偏差 0.154 m |
+| 六边形柱林 `level-hex-i20ray`，0.20 m 地图膨胀 | 8/8 并落地，0.225 m 包络最小净空 −0.113 m，221 个接触样本 | 最深接触时下发参考对柱保有 0.042 m 净空，实际水平偏差 0.156 m。地速高于 0.50 m/s 时，机头与地速夹角 P90 为 43.1° |
+| 六边形柱林 `level-hex-i20h12close`，12 m 前视，仅将 ROG-Map 近距过滤从 0.50 m 改为 0.30 m | 8/8 并落地，0.225 m 包络最小净空 −0.042 m，318 个接触样本 | 从首段出发至开始降落用时约 108 s，基准回合约 73 s。最近距离改善，机体接触仍需解决 |
 
-### L2（推荐先做：条件接管，改动最小）
-- **架构**：SUPER 继续做主规划 + 备份；MIGHTY 作为"局部快速重规划器"，仅在触发条件成立时接管：
-  触发 = ①guide 陈旧（>0.2 s）或 ②SUPER 重规划失败（start occupied / timeout）或 ③窗口内出现新障碍（ROG-Map 新占据体素）或 ④跟踪误差超阈值（PVA 层可测）。
-- **改动**：MapAdapter（ROG-Map → MIGHTY local voxel/occ，0.15 m）+ TrajBridge（Hermite 采样 100 Hz 成 PVA）+ TriggerManager + SafetyArbiter（外层 clearance/动力学检查，失败回退 SUPER committed/backup）。
-- **收益**：直接打我们两个痛点——首见柱子贴柱（W4/Q2）与 `start deeply occupied`；**航点插入**也走 MIGHTY term_goal。
-- **风险**：触发/接管抖动；两套轨迹切换时 F1 连续性（需加淡入/保持时间）。
+六边形源时间对齐后的最大位置跳变从 0.655 m 降到 0.0073 m，旧版角点的换手问题与新版的贴柱、机头滞后仍需分别诊断。新版净空最小的时刻，下发轨迹净空为 +0.142 m，真值为 −0.042 m，横向跟踪差约 0.187 m。水平速度超过 0.50 m/s 时，机头与地速夹角大于 90° 的样本从 3.33% 升至 8.71%。提交连续性、真值避障和机头表现都要通过验收。以上数据来自各回合的 `score.json`、`wire.csv`、`tap.csv` 和 `lio.csv`。 [评分实现](../../scripts/score_sitl.py) · [绘图与对时](../../scripts/plot_sitl.py)
 
-### L1（中期：并行双后端，共用地图与走廊）
-- **架构**：ROG-Map 唯一地图 → SUPER A*/SFC 出走廊 → **两个后端并行**：MINCO（全局/备份）+ Hermite（局部/高频）；仲裁器按 clearance、jerk、时间最优、稳定性选发布。
-- **改动**：SfcBridge（把 SUPER 走廊框喂给 MIGHTY 的软/硬约束）、统一权重/时间基、仲裁状态机。
-- **收益**：同时拿到 SUPER 的时间最优+备份与 MIGHTY 的局部控制/效率；动态障碍可插。
-- **风险**：计算预算翻倍、两后端的约束语义（硬 vs 软）需要统一的安全认证。
+## 验证顺序
 
-### L3（不建议现在做：全量替换）
-- 用 MIGHTY 的 `hgp + Hermite` 全栈替掉 SUPER：失去 SUPER 的 backup 安全网与已调好的 ROG-Map/unknown 行为；需要重做任务/验收/地图接口。
-- 若只在**新地图（走廊/森林）**上做对比实验可以试，但不能作为交付主路径。
-
-## 3. 代码级接口清单（可行性证据）
-- SUPER（本地）：`rog_map_ros2.hpp:ROIGMapROS`、`super_core/super_planner.cpp:PlanFromRest/generateExpTraj`、`corridor_generator.h`、`astar.h`、`ciri.h`、`fsm.cpp`（`replan_rate:10`、`replan_forward_dt:0.1`、`receding_dis:1.0`、`handover_policy:defer`）。
-- MIGHTY（仓库）：`src/hgp/graph_search.cpp` + `hgp_manager.cpp`（全局 A*_heat/heat map）、`src/mighty/mighty.cpp`（Hermite L-BFGS）、`src/mighty/mighty_node.cpp`（goal/term_goal/replan）、`hgp/map_util.hpp`（地图接口）、`esdf_grid_2d.hpp`/`occ_grid_2d.hpp`、`lbfgs_solver`；关键参数见 `config/mighty.yaml`（v_max 2.0、a_max 5.0、j_max 10.0、horizon 15、planner_Co 0.1、planner_Cw 1.3、inflation_hgp 0.45、use_free_start、relocate_occupied_goal）。
-- 适配层建议文件（未来实现）：`bridge_nodes/thin` 或新增 `bridge_nodes/hybrid/`：`map_adapter.py/cc`、`traj_bridge`、`safety_arbiter`、`trigger_manager`。
-
-## 4. 对 owner 直觉的回应
-- "MIGHTY 规划效率高、能插入航点"：**成立**——Hermite 的 knot 就是决策变量，加航点=加 knot；L-BFGS 闭式梯度快；仓库有 term_goal 接口与 `use_free_start`/`relocate_occupied_goal`。
-- "SUPER 点云处理架构和双轨迹好"：**成立**——ROG-Map 的滚动增量栅格/未知区处理/与 LIO 的对接，以及探索+备份双轨迹，是 MIGHTY 没有的（MIGHTY 用更简单的局部 voxel + SFC）。
-- **最佳结合方式就是 L2→L1**：ROG-Map 做地图真相源，SUPER 管全局与安全，MIGHTY 管局部高频与航点插入，PVA/MPPI 做统一跟踪层。
-
-## 5. 风险与验证计划（审阅通过后）
-- 先在**走廊地图**做 L2 的 A/B：SUPER-only vs SUPER+MIGHTY 接管（指标：W4/Q2、truth-plan p90、overshoot 次数、规划耗时、接管次数/抖动）。
-- 若接管有利：扩到 L1 并行双后端并测 2 m/s、hex 地图；动态障碍留到后续。
-- 硬前提：**单一地图 owner（ROG-Map）**、**统一 LIO 时间基**、**外层安全认证（不用软约束信任）**、**fallback 必须可用**。
+1. **离线逐次重规划。** 从同一批飞行记录截取换航点、看到新柱子、候选超时和停车恢复的场景。给 MINCO 和 Hermite 相同的 ROG-Map 快照及其时间、同一走廊和导引路径、旧轨迹接缝处的 PVA、同一终端或中间过点条件、同一时限。候选轨迹与旧前缀均以共同机体包络测净空。记录求解耗时 P50/P95、超时率、接缝位置/速度/加速度差、jerk、候选净空和拒绝原因。用源采样时间扣除相邻位置样本的速度积分，另外记录发布延迟及重复包。
+2. **独立 SITL 对照。** 若离线结果在相同约束下有收益，再以独立实验入口依次运行两种优化器。固定地图和种子、LIO 及安装角、2 m 航高、任务条件、yaw 逻辑、薄层、固件和 2 m/s 档。先测开放和密柱 100 m，再测六边形与矩形。分别保存规划和真实轨迹，用同一机体模型计算接触和净空，并报告有序到点、落地、3D 跟踪 P90、机头与地速偏角、倒退距离、任务时间和从高到低的真值速度。
+3. **结果门槛。** 每张地图先满足全部有序到点、安全落地和 0.225 m 旋翼包络零接触。提交超时或拒绝时，执行队列须保持有效轨迹或进入已定义的停车恢复。之后比较最小真值净空、跟踪、机头朝向和中段速度，判断更换局部优化器是否有价值。对照试验由每次运行的单一规划器负责下发。

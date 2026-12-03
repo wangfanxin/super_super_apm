@@ -64,12 +64,11 @@ bash setup/fetch_ardupilot.sh            # 只 clone + checkout（约 1.5 GB）
 bash setup/fetch_ardupilot.sh --build    # 加 --build：waf configure/copter 构建 SITL
 ```
 
-**默认不需要给 SITL 打补丁**：真值来自 SITL 的 `SIM_STATE`，由 `sim/src/sim_state_recv.py` 写成每趟的
-`tap.csv`（`TRUTH_SRC=simstate` 是默认值）。仓库另附一个 legacy UDP-tap 补丁，只用于历史校验
-（`TRUTH_SRC=tap`，需要 `arducopter.tap-patched` 二进制），一般可以忽略：
+默认 `make fly` 使用模型时钟和原生位置合成 LiDAR/IMU，并将这些数据写进每趟的 `tap.csv`。
+首次使用时会构建独立的 `arducopter.tap-patched`。这个构建提供模型状态输出和 SITL 的 GUIDED 倾角前馈，也可以提前构建。
 
 ```bash
-# 可选（仅历史/校验用）：bash setup/patch_ardupilot_tap.sh --build
+bash setup/patch_ardupilot_tap.sh --build
 ```
 
 验证：
@@ -100,7 +99,7 @@ ls .build/lio_ws/install/super_lio/lib/super_lio/super_lio_node
 ## 5. 环境自检 + 无飞行门禁
 
 ```bash
-bash scripts/verify_install.sh      # 依赖/路径/构建产物/tap/静态门禁 一站式检查
+bash scripts/verify_install.sh      # 检查依赖、路径、构建产物、默认机体及静态门禁
 bash tests/run_all.sh               # 全量无飞行门禁（bash -n / py_compile / 单元测试 / 标准检查）
 bash scripts/check_static.sh        # 冻结地图 + SPEC + 补丁断言（不过就不允许起飞）
 ```
