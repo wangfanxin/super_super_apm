@@ -436,9 +436,10 @@ def estimates(d):
 def visits(d):
     count=len(d.target)
     reached={i: h for i, h in enumerate(d.hits)}
+    phases = {name: stamp for name, stamp, _ in d.phases}
     ncols = min(4, count)
     nrows = int(np.ceil(count / ncols))
-    fig,axs=page(d.label+" · 航点与转弯细节","每格显示一个航点前后约 1.4 s；虚线圆为真值到点半径在水平面的投影",
+    fig,axs=page(d.label+" · 航点与转弯细节","包含首次评分命中和实际换点前后的航迹，虚线圆表示评分半径",
                  nrows,ncols)
     fig.set_size_inches(12.8, max(8.2, 2.4 * nrows + 3.4))
     fig.subplots_adjust(left=.09,right=.965,wspace=.34,top=.79,bottom=.135,hspace=.6)
@@ -450,8 +451,13 @@ def visits(d):
         h = reached.get(i)
         target = d.target[i]
         time = h["time_s"] if h else np.nan
-        tr = (np.abs(d.t - time) <= 1.4) & d.tw
-        re = np.abs(d.wt - time) <= 1.4
+        switch = phases.get(f"leg{i + 2}") if 0 < i < count - 1 else None
+        start, end = time - 1.4, time + 1.4
+        if switch is not None:
+            start = min(switch - 2.5, start) if h else switch - 2.5
+            end = max(switch + 1.6, end) if h else switch + 1.6
+        tr = (d.t >= start) & (d.t <= end) & d.tw
+        re = (d.wt >= start) & (d.wt <= end)
         t1=max(0,i-1); t2=min(len(d.target),i+2)
         xy=d.target[t1:t2,:2]
         ax.plot(*xy.T,"--",color=muted,lw=1,label="航段")
@@ -461,6 +467,9 @@ def visits(d):
         if h:
             nearest = interp(np.array([time]), d.t, d.p)[0]
             ax.scatter(*nearest[:2], s=22, color=blue, zorder=6)
+        if switch is not None:
+            at_switch = interp(np.array([switch]), d.t, d.p)[0]
+            ax.scatter(*at_switch[:2], marker="x", s=34, color=ink, zorder=7, label="换点")
         ax.scatter(*target[:2],s=26,facecolor="white",edgecolor=ink,zorder=5)
         pos=1.23 if ncols==4 else 1.33
         ax.set_xlim(target[0]-pos,target[0]+pos)
@@ -471,8 +480,11 @@ def visits(d):
         if i%ncols==0: ax.set_ylabel("北向 (m)",fontsize=8)
         detail = f"{h['error_m']:.2f} m" if h else "未命中"
         subhead(ax, f"航点 {i+1}   {detail}")
-    handles,labels=axs.flat[0].get_legend_handles_labels()
-    fig.legend(handles,labels,loc="lower center",bbox_to_anchor=(.5,.062),ncol=3)
+    items = {}
+    for ax in axs.flat:
+        handles, labels = ax.get_legend_handles_labels()
+        items.update(zip(labels, handles))
+    fig.legend(items.values(), items.keys(), loc="lower center", bbox_to_anchor=(.5,.062), ncol=len(items))
     return fig
 
 

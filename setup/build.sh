@@ -23,6 +23,14 @@ if [ -z "${ROS_DISTRO:-}" ]; then
   echo 'Source ROS 2 Humble or Jazzy before building.' >&2
   exit 2
 fi
+build_jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-${JOBS:-2}}
+if [[ ! "$build_jobs" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Expected a positive build job count, got '$build_jobs'." >&2
+  exit 2
+fi
+export CMAKE_BUILD_PARALLEL_LEVEL="$build_jobs"
+# colcon-cmake supplies its own Make job count unless MAKEFLAGS sets one.
+export MAKEFLAGS="-j$build_jobs"
 
 BUILD_LIO=1
 [ "${1:-}" = "--no-lio" ] && BUILD_LIO=0
@@ -46,11 +54,11 @@ echo "== colcon build (super_planner)"
 # mars_quadrotor_msgs".  Phase 1 builds the dependencies, phase 2 (with their install/ sourced) builds
 # the planner.  The ordered build is what a human does by hand the second time.
 set +u
-( cd "$WS_SUPER" && colcon build --packages-select mars_quadrotor_msgs rog_map \
+( cd "$WS_SUPER" && colcon build --executor sequential --packages-select mars_quadrotor_msgs rog_map \
       --cmake-args -DCMAKE_BUILD_TYPE=Release ) 2>&1 | tail -4
 # shellcheck disable=SC1091
 . "$WS_SUPER/install/setup.bash"
-( cd "$WS_SUPER" && colcon build --packages-select super_planner \
+( cd "$WS_SUPER" && colcon build --executor sequential --packages-select super_planner \
       --cmake-args -DCMAKE_BUILD_TYPE=Release ) 2>&1 | tail -6
 set -u
 if [ -x "$WS_SUPER/install/super_planner/lib/super_planner/fsm_node" ]; then
@@ -68,14 +76,16 @@ if [ "$BUILD_LIO" -eq 1 ]; then
   for p in super_lio basic; do
     ln -sfn "$SLAM_ROOT/$p" "$LIO_WS/src/$p"
   done
-  cp "$SLAM_ROOT/livox_ros_driver2/package_ROS2.xml" "$SLAM_ROOT/livox_ros_driver2/package.xml"
+  if ! cmp -s "$SLAM_ROOT/livox_ros_driver2/package_ROS2.xml" "$SLAM_ROOT/livox_ros_driver2/package.xml"; then
+    cp "$SLAM_ROOT/livox_ros_driver2/package_ROS2.xml" "$SLAM_ROOT/livox_ros_driver2/package.xml"
+  fi
   ln -sfn "$SLAM_ROOT/livox_ros_driver2" "$LIO_WS/src/livox_ros_driver2"
   ln -sfn "$ARDUPILOT_DIR/msgs/quadrotor_msgs" "$LIO_WS/src/quadrotor_msgs"
   ls -l "$LIO_WS/src" | sed 's/^/   /'
 
   echo "== colcon build (lio: super_lio + livox driver + msgs)"
   set +u
-  ( cd "$LIO_WS" && colcon build --packages-select basic livox_ros_driver2 quadrotor_msgs super_lio \
+  ( cd "$LIO_WS" && colcon build --executor sequential --packages-select basic livox_ros_driver2 quadrotor_msgs super_lio \
       --cmake-args -DCMAKE_BUILD_TYPE=Release -DDISTRO_ROS="$ROS_DISTRO" -DROS_EDITION=ROS2 \
       -DLIVOX_MESSAGES_ONLY=ON ) 2>&1 | tail -12
   set -u
@@ -90,7 +100,7 @@ if [ -x "$ARDUPILOT_ROOT/build/sitl/bin/arducopter" ]; then
   fi
   echo "   make fly builds the native-state SITL automatically when needed."
 else
-  echo "   NOT built.  Run:  bash setup/fetch_ardupilot.sh      (1.5 GB clone + build)"
+  echo "   NOT built.  Run:  bash setup/fetch_ardupilot.sh --build"
   echo "   or:               ARDUPILOT_ROOT=/existing/ardupilot bash setup/run_hex.sh <tag>"
 fi
 echo

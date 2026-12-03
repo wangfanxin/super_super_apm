@@ -14,6 +14,8 @@
 # the repo root = parent of this file's directory
 DSH_ROOT="${DSH_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 export DSH_ROOT
+# shellcheck disable=SC1091
+. "$DSH_ROOT/PINS.env"
 
 # ---- the five modules -----------------------------------------------------------
 export BRIDGE_ROOT="${BRIDGE_ROOT:-$DSH_ROOT/bridge_nodes}"            # our thin layer + shared libs
@@ -33,9 +35,8 @@ export LIO_LOGS="${LIO_LOGS:-$DSH_ROOT/.runs}"                # sortie recording
 export ARDUPILOT_ROOT="${ARDUPILOT_ROOT:-$DSH_ROOT/.build/ardupilot}"
 
 # ---- optional machine-local overrides -------------------------------------------
-# On this machine the repo lives on the Windows drive (D:) but the builds and the recordings deliberately
-# stay on the WSL ext4 filesystem (fast, and ArduPilot's 1.5 GB clone does not belong on /mnt/d).
-# setup/runtime.env is NOT committed (see .gitignore); a fresh clone simply has none and uses .build/.
+# An optional gitignored file can place workspaces and recordings on WSL's
+# native filesystem when the checkout is on a Windows drive.
 if [ -f "$DSH_ROOT/setup/runtime.env" ]; then
   # shellcheck disable=SC1090,SC1091
   . "$DSH_ROOT/setup/runtime.env"

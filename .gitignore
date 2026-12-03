@@ -16,9 +16,8 @@ eeprom.bin
 Thumbs.db
 setup/runtime.env
 
-# vendor sensor data: the real MID-360 ray pattern (~16 MB, 800 001 rows).
-# Not ours to redistribute, and the simulator REFUSES to run without it -- see harness/sim/README.md
-# for the one command that fetches it from Livox-SDK/livox_laser_simulation.
+# The required MID-360 pattern is tracked in sim/pattern/ with its upstream license.
+# Ignore abandoned copies using the historical directory layout.
 harness/sim/*.csv
 harness/sim/*.csv.part
 harness/sim/scan_mode/
@@ -31,3 +30,4 @@ harness/sim/scan_mode/
 # the flight-path SITL runs with CWD = the sortie directory, so its terrain/ lands there.
 /terrain/
 _scratch/
+/symlink_install_manifest.txt

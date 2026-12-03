@@ -67,9 +67,10 @@ def waypoint_velocity(route, i, turn_speed, cruise_speed):
     if cosine <= -1.0 + 1e-6:
         return np.zeros(3)
     speed = min(cruise_speed * 0.8, turn_speed / max(0.1, math.sqrt((1.0 - cosine) / 2.0)))
-    # Cross the waypoint along its approach. SUPER splices from that motion
-    # into the following leg when the pacer advances.
-    return u * speed
+    # Give the passage positive progress along both legs so the splice can
+    # continue the turn while the previous trajectory is still active.
+    tangent = u + v
+    return tangent * (speed / np.linalg.norm(tangent))
 
 
 
@@ -123,7 +124,11 @@ def main():
         assert len(route) == 4 and np.linalg.norm(waypoint_velocity(route, 1, 0.48, 2.0)) > 0
         assert np.allclose(waypoint_velocity(route, 3, 0.48, 2.0), 0)
         turn = np.array([[0., 0., 2.], [2., 0., 2.], [2., 2., 2.]])
-        assert np.allclose(waypoint_velocity(turn, 1, 0.48, 2.0), [0.48 * math.sqrt(2.), 0., 0.])
+        assert np.allclose(waypoint_velocity(turn, 1, 0.48, 2.0), [0.48, 0.48, 0.])
+        turn[2] = [1., math.sqrt(3.), 2.]
+        sharp_velocity = waypoint_velocity(turn, 1, 0.48, 2.0)
+        assert sharp_velocity @ (turn[1] - turn[0]) > 0
+        assert sharp_velocity @ (turn[2] - turn[1]) > 0
         turn[2] = turn[0]
         assert np.allclose(waypoint_velocity(turn, 1, 0.48, 2.0), 0)
         straight = np.array([[0., 0., 2.], [2., 2., 2.], [102., 102., 2.]])

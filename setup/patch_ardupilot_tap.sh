@@ -10,8 +10,16 @@ patches=(
 )
 binary="$ARDUPILOT_ROOT/build/sitl/bin/arducopter"
 destination="$binary.tap-patched"
+if [[ ! -e "$ARDUPILOT_ROOT/.git" ]]; then
+  [[ ${1:---build} == --check ]] || echo "Fetch the pinned ArduPilot checkout first: bash setup/fetch_ardupilot.sh --build" >&2
+  exit 1
+fi
 cd "$ARDUPILOT_ROOT"
 revision=$(git rev-parse HEAD)
+if [[ "$revision" != "$DSH_ARDUPILOT_COMMIT" ]]; then
+  echo "ArduPilot HEAD must match $DSH_ARDUPILOT_COMMIT; run bash setup/fetch_ardupilot.sh --build" >&2
+  exit 1
+fi
 signature=$( { printf '%s\n' "$revision"; cat "${patches[@]}"; } | sha256sum | cut -d ' ' -f 1)
 
 if [[ ${1:---build} = --check ]]; then

@@ -34,7 +34,7 @@ step "static gate"
 bash scripts/check_static.sh || note_fail "check_static.sh"
 
 step "sensor ray pattern (sim/pattern/mid360_pattern.csv)"
-bash scripts/check_pattern.sh || note_fail "check_pattern.sh (see sim/pattern/README.md)"
+bash scripts/check_pattern.sh || note_fail "check_pattern.sh (see README.md)"
 
 step "unit tests"
 python3 scripts/archive/harness/test-stall-gate.py || note_fail "test-stall-gate.py"
@@ -103,7 +103,7 @@ bash tests/check_super_velocity_wiring.sh || note_fail "check_super_velocity_wir
 step "path policy"
 bash tests/no_abs_paths.sh || note_fail "no_abs_paths.sh"
 
-step "evidence links"
+step "release documents and local links"
 bash scripts/check_evidence_links.sh || note_fail "check_evidence_links.sh"
 
 step "tool smoke: every python tool IMPORTS cleanly (a broken import is the real failure here)"

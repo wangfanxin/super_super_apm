@@ -110,7 +110,7 @@ class ValidationWorldsTest(unittest.TestCase):
 
     def segment_radii(self, world):
         radii = []
-        variable = 0
+        section_sizes = []
         for pillar in world["pillars"]:
             previous_z = 0.0
             previous_size = None
@@ -125,15 +125,25 @@ class ValidationWorldsTest(unittest.TestCase):
                 previous_size = dimensions
             self.assertEqual(pillar["z1"], previous_z)
             self.assertLess(previous_z, world["arena"]["ceiling_z"])
-            self.assertTrue(all(size in (0.09, 0.10, 0.15) for dimensions in sizes for size in dimensions))
-            variable += len(sizes) > 1
+            self.assertTrue(all(size in (0.075, 0.125) for dimensions in sizes for size in dimensions))
+            self.assertGreater(len(sizes), 1)
+            section_sizes.append(np.array(sorted(sizes)))
             radii.append(max(math.hypot(*radius) for radius in sizes))
-        self.assertGreater(variable, len(radii) // 2)
         positions = np.array([[p["x"], p["y"]] for p in world["pillars"]])
         radius = np.asarray(radii)
-        separation = np.linalg.norm(positions[:, None, :] - positions[None, :, :], axis=2)
+        delta = positions[None, :, :] - positions[:, None, :]
+        separation = np.linalg.norm(delta, axis=2)
         np.fill_diagonal(separation, np.inf)
-        self.assertGreaterEqual(float((separation - radius[:, None] - radius[None, :]).min()), 0.02)
+        close_pairs = np.argwhere(np.triu(separation - radius[:, None] - radius[None, :] < .02, k=1))
+        angles = np.deg2rad([p["yaw_deg"] for p in world["pillars"]])
+        for i, j in close_pairs:
+            direction = math.atan2(delta[i, j, 1], delta[i, j, 0])
+            supports = []
+            for index in (i, j):
+                angle = direction - angles[index]
+                axis = np.abs([math.cos(angle), math.sin(angle)])
+                supports.append(float(np.max(section_sizes[index] @ axis)))
+            self.assertGreaterEqual(separation[i, j] - sum(supports), .02 - 1e-9)
         return radius
 
     def test_straight_segment_variant_changes_only_pillar_profiles(self):
@@ -214,7 +224,7 @@ class ValidationWorldsTest(unittest.TestCase):
         self.assertEqual(report["local_disconnected_legs"], [])
         self.assertEqual(report["blocked_ring_legs"], [2])
 
-    def test_narrow_straight_keeps_every_pillar_and_only_reduces_section_sides(self):
+    def test_narrow_straight_alias_uses_the_same_sections(self):
         root = Path(__file__).resolve().parents[1]
         original = self.load_test_world(STRAIGHT_DENSE_WORLD)
         name = "corridor8x100_dense_narrow.yaml"
@@ -225,16 +235,7 @@ class ValidationWorldsTest(unittest.TestCase):
             checked_in = Path(_paths.world(name))
             self.assertEqual(checked_in.read_bytes(), (Path(output) / name).read_bytes())
         narrow = yaml.safe_load(checked_in.read_text(encoding="utf-8"))
-        for key in ("arena", "pad", "mission", "sensor"):
-            self.assertEqual(original[key], narrow[key])
-        self.assertEqual(original["v2"]["keepout_cells_empty"], narrow["v2"]["keepout_cells_empty"])
-        for old, new in zip(original["pillars"], narrow["pillars"], strict=True):
-            self.assertEqual({key: value for key, value in old.items() if key not in {"r", "segments"}},
-                             {key: value for key, value in new.items() if key not in {"r", "segments"}})
-            for before, after in zip(old["segments"], new["segments"], strict=True):
-                self.assertEqual(after, {**before, "half_x": round(before["half_x"] - 0.025, 3),
-                                         "half_y": round(before["half_y"] - 0.025, 3)})
-            self.assertEqual(new["r"], round(old["r"] - 0.025, 3))
+        self.assertEqual(original, narrow)
 
     def test_dense_uses_requested_seed_without_retry_or_clearing_cells(self):
         template = yaml.safe_load(Path(_paths.world()).read_text(encoding="utf-8"))

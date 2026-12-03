@@ -1,6 +1,6 @@
-# Python dependencies of the ANALYSIS / GRADING tools (scripts/, harness/src/tools/).
-# The flying nodes also need ROS 2 Humble or Jazzy (see README.md).
-numpy>=1.24
+# The simulation tools run in the ROS system-Python virtual environment.
+# Keep NumPy compatible with the SciPy shipped by Ubuntu 22.04 and 24.04.
+numpy>=1.24,<2
 PyYAML>=6.0
 pymavlink>=2.4
 matplotlib>=3.6

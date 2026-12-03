@@ -500,11 +500,16 @@ namespace super_planner {
             return recover(FAILED);
         }
 
-        // With no successor yet, keep the verified braking tail after passage.
-        // The collision check above still runs before each such decision.
+        // Finish a clear, imminent passage on the committed trajectory. An
+        // unrelated re-optimization here can replace the last turn by a loop.
+        // Use the checked stop duration as the approach window and recheck the
+        // committed body clearance on every tick.
         const double goal_passage = last_exp_traj_info_.getGoalPassageTime();
+        const double passage_window = cfg_.replan_forward_dt +
+            (cfg_.traj_clearance_check_mode >= 2
+                ? std::max(0.0, last_exp_traj_info_.getTotalDuration() - goal_passage) : 0.0);
         if (!gi_.new_goal && !std::isfinite(blocked) && hasCommittedGoalPassage() &&
-            elapsed + cfg_.replan_forward_dt >= goal_passage) {
+            elapsed + passage_window >= goal_passage) {
             return NO_NEED;
         }
 
@@ -542,6 +547,20 @@ namespace super_planner {
             if (cfg_.print_log)
                 ros_ptr_->info(" -- [SUPER] in [ReplanOnce]: No need to replan a new exp traj, use last one.");
             return recover(NO_NEED);
+        }
+
+        // As the passage approaches, accept refinements that preserve progress.
+        // A clear committed passage takes priority over a much later candidate.
+        const double candidate_passage = exp_traj_info.getGoalPassageTime();
+        if (cfg_.traj_clearance_check_mode >= 2 && !gi_.new_goal && !std::isfinite(blocked) &&
+            hasCommittedGoalPassage() && goal_passage - elapsed <= 2.0 * passage_window &&
+            candidate_passage >= 0.0) {
+            const double delay = (exp_traj_info.getStartWallTime() - old_start) +
+                                 candidate_passage - goal_passage;
+            if (delay > cfg_.replan_forward_dt) {
+                ros_ptr_->info(" -- [SUPER] GOAL-PVA: kept the clear passage instead of delaying it by {:.2f} s.", delay);
+                return NO_NEED;
+            }
         }
 
         {
@@ -948,7 +967,14 @@ namespace super_planner {
             // * 3) Perform collision check on the guide trajectory.
             // TODO 0929 critical change for hot init.
             double eval_t = replan_state_TT; //replan_process_start_TT;
-            double guide_pos_traj_total_time = guide_pos_traj.getTotalDuration();
+            double guide_end_t = guide_pos_traj.getTotalDuration();
+            const double passage_t = last_exp_traj_info.getGoalPassageTime();
+            if (hasCommittedGoalPassage()) {
+                // A PVA passage can have a checked stop appended for contingencies.
+                // Keep that stop in the committed command, out of the next A* guide.
+                const double passage_on_command = last_exp_traj.start_WT + passage_t - guide_pos_traj.start_WT;
+                guide_end_t = std::min(guide_end_t, passage_on_command);
+            }
 
             Vec3f temp_pt, last_sample_pt;
             last_exp_traj_time_pos.clear();
@@ -957,7 +983,7 @@ namespace super_planner {
             eval_t += cfg_.sample_traj_dt;
             // * 4) 记录replan点在evaluated_pts上的id
             int replan_id = -1;
-            for (; eval_t < guide_pos_traj_total_time; eval_t += cfg_.sample_traj_dt) {
+            for (; eval_t < guide_end_t; eval_t += cfg_.sample_traj_dt) {
                 temp_pt = guide_pos_traj.getPos(eval_t);
                 if ((temp_pt - last_sample_pt).norm() < cfg_.resolution * 0.8) {
                     continue;
@@ -982,10 +1008,8 @@ namespace super_planner {
             // *    If the whole trajectory if free,  the whole trajectory should be receding and if not, or a new goal
             // *    is given, we should only receiding a small distance and replan new trajectory ASAP
             double split_dis = cfg_.receding_dis;
-            /// WHTF-KEEP-OLD-GOAL (patch 22, plan A, 2026-11-27).  For a NEW GOAL, drop no part of the
-            /// committed trajectory: keep it up to its END (the previous corner) so the corner is a
-            /// guide point of the new trajectory and the A* starts AT the corner instead of 1 m before
-            /// it.  The corner stays inside the same keepout, so W1b is untouched.
+            /// WHTF-KEEP-OLD-GOAL (patch 22, plan A, 2026-11-27). Retain the clear approach
+            /// to the previous corner when the splice has yet to reach it.
             if (cfg_.receding_dis > 0.0) {
                 if (!gi_.new_goal) {
                     // Reuse the whole free guide for a settled goal. A rolling endpoint
@@ -994,15 +1018,8 @@ namespace super_planner {
                         split_dis = std::numeric_limits<double>::max();
                     }
                 } else {
-                    // HANDOVER (defer or splice): keep the old trajectory -- including the corner it ends
-                    // at -- as the guide prefix, so that corner is an INTERIOR point instead of being cut
-                    // by a fresh A*; leave the A* a usable horizon (planning_horizon - 4 m).
-                    // 2026-11-28 audit: this MUST NOT be gated by wholeTrajKnownFree(), which checks the
-                    // committed trajectory against the 0.2 m INFLATED map while MINCO only guarantees
-                    // robot_r=0.10 m -- the gate was almost always false, so round42's prefix retention
-                    // silently fell back to split=1.0 m and A* cut the corner (R1a's real failure mode).
-                    // If the old prefix does hit a NEW obstacle, MINCO/SFC rejects the plan and the
-                    // committed trajectory is kept (FAILED), which is the safe outcome.
+                    // Reuse the clear samples collected above, including when a blockage
+                    // truncated the sampling. Reserve 4 m of horizon for the new search.
                     split_dis = std::max(cfg_.receding_dis, cfg_.planning_horizon - 4.0);
                 }
             }
