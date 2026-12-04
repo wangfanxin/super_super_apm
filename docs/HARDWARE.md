@@ -55,12 +55,22 @@ make run MODE=real REAL_SOURCE=mocap
 | 参数 | 旧工作区的 MID-360 实机 | 当前仿真与默认真机 LIO | 作用 |
 | --- | --- | --- | --- |
 | `lio.sensor.voxel_fliter_size` | 0.50 m | 0.20 m | 匹配点云的体素降采样边长 |
-| `lio.hash_map.vox_resolution` | 0.50 m | 0.25 m | LIO 内部 iVox 邻域索引分辨率 |
+| `lio.hash_map.vox_resolution` | 0.50 m | 0.25 m | LIO 内部 OctVox 邻域索引分辨率 |
 | `lio.sensor.filter_rate` | 3 | 1 | MID-360 扫描点的采样步长 |
 | `lio.output.dense` | `true` | `true` | 输出保留预处理后、匹配降采样前的去畸变扫描点 |
 | `lio.output.pub_step` | 1 | 1 | 每帧有效扫描都可发布，随扫描频率约 10 Hz |
 
-ROG-Map 在规划侧单独建立 0.05 m 占据网格和 0.10 m 膨胀网格，`inflation_step=1`。它用输入点云更新规划地图。LIO 匹配体素与 iVox 只影响定位内部处理。 [规划配置](../hku_super/config/super_planner_sitl_2ms.yaml) · [点云输出链路](ARCHITECTURE.md)
+ROG-Map 在规划侧单独建立 0.05 m 占据网格和 0.10 m 膨胀网格，`inflation_step=1`。它用输入点云更新规划地图。LIO 匹配体素和 OctVox 索引用于定位内部处理。 [规划配置](../hku_super/config/super_planner_sitl_2ms.yaml) · [点云输出链路](ARCHITECTURE.md)
+
+### Orin NX 实时性核对
+
+Super-LIO 论文在 Orin NX 上以原速回放。抽样步长为 3，匹配体素和地图体素均为 0.50 m。其表 III 中 MID-360 自采序列的平均单帧处理时间为 7.17 ms，七组数据的平均值为 10.47 ms。这些数字只覆盖定位模块。当前配置用步长 1、0.20 m 匹配体素和 0.25 m OctVox，并向 ROG-Map 发布密集点云。 [Super-LIO 论文，第 IV 节](https://arxiv.org/pdf/2509.05723) · [LIO 配置](../slam/config/livox_360.yaml)
+
+真机沿用 SUPER 的 10 Hz 重规划请求、120 ms 求解预算和 150 ms 拼接前视。默认速度、加速度和 jerk 上限分别为 0.50 m/s、1.0 m/s²、2.0 m/s³，机体半径按现场填写。WSL 的 4 m/s 密柱回归记录过 705–756 ms 的重规划尾延迟。真机省去射线仿真和 SITL 动力学计算，仍有传感器、ROS 和飞控链路的延迟。当前密柱任务在 Orin NX 上的端到端时延尚未测量。 [真机配置生成](../setup/real_session.py) · [WSL 计时和失败记录](VALIDATION.md#4-ms-密柱回归)
+
+在 WSL 的 2 m/s 择优回归（六边形，种子 `20261255`）中，轨迹采样比较的 P95 是 3.1 µs，择优准备放弃候选时的旧轨迹净空复查 P95 是 2.48 ms，最大 5.23 ms。`TRAJ-PREFERENCE` 日志分别报告两项，可以在 Orin 上复测。 [择优规则](ARCHITECTURE.md#地图过点和净空)
+
+板上回放可使用同一份 MID-360 与 IMU 录包，记录 JetPack、功耗档、温度及启用的 CPU 核数。分别测 LIO 扫描处理、扫描到地图实际融合和重规划全过程的 P50、P95、P99 与最大耗时，并核对地图丢帧和 PVA 下发间隔。记录长尾时对应的地图、速度和障碍物，有助于判断制动前还有多少反应距离。 [NVIDIA 功耗与时钟表](https://docs.nvidia.com/jetson/archives/r36.5/DeveloperGuide/SD/PlatformPowerAndPerformance/JetsonOrinNanoSeriesJetsonOrinNxSeriesAndJetsonAgxOrinSeries.html)
 
 ## 3. 坐标、高度与 ExternalNav
 
@@ -69,6 +79,8 @@ ROG-Map 在规划侧单独建立 0.05 m 占据网格和 0.10 m 膨胀网格，`i
 - **机体与现场坐标**。用 [标定模板](../setup/real_calibration.example.json) 写出 `REAL_CALIB`。它用 `p_W = R_WL p_L + t_WL` 把定位/规划局部系 L 换到飞控局部 ENU 系 W。两系均向上，仅标定水平旋转和三轴平移，速度及加速度只旋转。台架测正东向、正北向、升高和已知航向，核对 ODOMETRY、飞控局部位置与任务坐标。旧 LIO 的初始化朝向和动捕室的绝对轴向各自测一次。
 - **规划高度**。真实 LIO 保留重力对齐，关闭 `level_with_launch_floor` 和 `track_level_floor`。地板斜、台阶、平台或观测退化时，固定水平面容易给出错误高度；真实 LIO 的 Z 仍会有漂移。动捕模式直接用刚体 Z。旧 LIO 飞控配置使用 ExternalNav 作高度源。飞控如果改用气压高度，变化发生在飞控 EKF，SUPER 与点云仍依赖定位源本身的 Z。现场用独立的测高或动捕做静置、已知升降和等高平移，分别记录原点偏差和随时间、路程变化的漂移；连续漂移需先定位，单次标定平移只能校正固定基准。
 - **真实任务**。`mission` 阶段用 `WAYPOINTS` 或 `site.env` 的 `REAL_MISSION` 指定航点文件。格式与仿真一致。`mission.takeoff_alt` 在这个阶段是固定规划高度，单位 m，属于 FCU 局部 ENU，也用于判断准入悬停高度。不同航点采用同一 Z。`REAL_GROUND_L_M`、`REAL_CEILING_L_M` 属于定位 L 系，是 ROG-Map 的虚拟边界。地图以体素对齐上下界并在膨胀层额外留边，确认任务高度在有效走廊内。`REAL_ROBOT_RADIUS_M` 属于规划器机身包络，以实测旋翼外缘与误差预算填写。真机初始速度上限为 0.5 m/s，由 `REAL_SPEED_MPS` 设置。 [航点格式](../README.md#5-自定义航点) · [任务模板](../setup/real_mission.example.yaml) · [真机启动器](../setup/real_session.py)
+
+估算机身半径时，从飞控参考点量到旋翼扫掠的最外缘。若完整外轮廓可包进以参考点为中心的 34 cm 正方形，旋翼几何半径上界为 `0.34 / √2 ≈ 0.240 m`。规划半径再计入定位、跟踪和地图离散误差，按实际机体和速度档验收。
 
 ## 4. 台架到人工授权任务
 

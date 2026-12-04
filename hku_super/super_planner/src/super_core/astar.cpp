@@ -278,11 +278,27 @@ namespace path_search {
         return offsets;
     }
 
-    bool Astar::bodyCellsClear(const rog_map::vec_Vec3i &offsets, const rog_map::Vec3i &origin) const {
+    bool Astar::leavesInitialShadow(const rog_map::ROGMap &map, const rog_map::Vec3i &cell,
+                                    const Vec3f &start, const Vec3f &point,
+                                    const Vec3f &direction, double radius) {
+        Vec3f center;
+        map.probMapGlobalIndexToPos(cell, center);
+        const double initial_distance = (start - center).head<2>().squaredNorm();
+        return initial_distance < radius * radius &&
+               (point - center).head<2>().squaredNorm() >= initial_distance - 1e-8 &&
+               (point - center).head<2>().dot(direction.head<2>()) >= -1e-8;
+    }
+
+    bool Astar::bodyCellsClear(const rog_map::vec_Vec3i &offsets, const rog_map::Vec3i &origin,
+                               const Vec3f &start, const Vec3f &point, const Vec3f &direction) const {
         return std::none_of(offsets.begin(), offsets.end(), [&](const Vec3i &offset) {
             Vec3i index = origin + offset;
             const auto type = map_ptr_->getGridType(index);
-            return type == OCCUPIED || type == OUT_OF_MAP;
+            return type == OCCUPIED || type == OUT_OF_MAP ||
+                   (check_horizontal_body_ && offset.z() == 0 && type == UNKNOWN &&
+                    map_ptr_->isUnknownUnderObstacle(index, 2.0 * (robot_body_radius_ + map_ptr_->getResolution())) &&
+                    (direction.head<2>().squaredNorm() < 1e-8 ||
+                     !leavesInitialShadow(*map_ptr_, index, start, point, direction, robot_body_radius_)));
         });
     }
 
@@ -300,7 +316,7 @@ namespace path_search {
             const Vec3f last = i == sections ? end : start + step * i;
             Vec3i origin;
             map_ptr_->probMapPosToGlobalIndex(first, origin);
-            if (!bodyCellsClear(bodyClearanceCells(first, last, origin, false), origin)) {
+            if (!bodyCellsClear(bodyClearanceCells(first, last, origin, false), origin, start, first, last - first)) {
                 return false;
             }
             first = last;
@@ -438,6 +454,7 @@ namespace path_search {
         int fine_cells_per_step = 1;
         vec_Vec3i node_cells;
         std::array<vec_Vec3i, 9> edge_cells;
+        vec_Vec3f initial_shadows;
         vec_Vec3f clearance_offsets;
         std::vector<float> clearance_cost;
         const double preference_range = 2.0 * robot_body_radius_;
@@ -450,6 +467,20 @@ namespace path_search {
             reference.z() = md_.start_pt.z();
             map_ptr_->probMapPosToGlobalIndex(reference, fine_origin);
             node_cells = bodyClearanceCells(reference, reference, fine_origin, false);
+            Vec3i start_fine;
+            map_ptr_->probMapPosToGlobalIndex(md_.start_pt, start_fine);
+            const auto start_cells = bodyClearanceCells(md_.start_pt, md_.start_pt, start_fine, false);
+            for (const auto &offset : start_cells) {
+                if (offset.z() != 0) {
+                    continue;
+                }
+                const Vec3i index = start_fine + offset;
+                if (map_ptr_->isUnknownUnderObstacle(index, 2.0 * (robot_body_radius_ + map_ptr_->getResolution()))) {
+                    Vec3f center;
+                    map_ptr_->probMapGlobalIndexToPos(index, center);
+                    initial_shadows.push_back(center);
+                }
+            }
             for (int dx = -1; dx <= 1; ++dx) {
                 for (int dy = -1; dy <= 1; ++dy) {
                     if (dx == 0 && dy == 0) {
@@ -650,20 +681,42 @@ namespace path_search {
                         }
                         if (check_body) {
                             const Vec3i neighbor_fine = fine_origin + fine_cells_per_step * (neighborIdx - start_idx);
-                            if (!flag_explored && !bodyCellsClear(node_cells, neighbor_fine)) {
+                            neighborPos.z() = md_.start_pt.z();
+                            if (!flag_explored && !bodyCellsClear(node_cells, neighbor_fine, md_.start_pt,
+                                                                  neighborPos, neighborPos - md_.start_pt)) {
                                 neighborPtr->rounds = rounds_;
                                 neighborPtr->state = GridNode::CLOSEDSET;
                                 continue;
                             }
                             if (current == startPtr) {
-                                neighborPos.z() = md_.start_pt.z();
                                 if (!isBodyLineFree(md_.start_pt, neighborPos)) {
                                     continue;
                                 }
                             } else {
                                 const Vec3i current_fine =
                                     fine_origin + fine_cells_per_step * (current->id_g - start_idx);
-                                if (!bodyCellsClear(edge_cells[(dx + 1) * 3 + dy + 1], current_fine)) {
+                                Vec3f current_pos;
+                                globalIndexToPos(current->id_g, current_pos);
+                                current_pos.z() = md_.start_pt.z();
+                                const Vec3f direction = neighborPos - current_pos;
+                                // Cached node checks cannot enforce the direction of departure.
+                                // Recheck just the shadow cells eligible for an initial exemption.
+                                const bool returns_to_shadow = std::any_of(initial_shadows.begin(), initial_shadows.end(),
+                                    [&](const Vec3f &center) {
+                                        const Vec3f offset = current_pos - center;
+                                        const double inward = offset.dot(direction);
+                                        if (inward >= -1e-8) {
+                                            return false;
+                                        }
+                                        const double t = std::min(1.0, -inward / direction.squaredNorm());
+                                        const double radius = std::max(0.0, robot_body_radius_ - 1e-9);
+                                        return (offset + t * direction).squaredNorm() < radius * radius;
+                                    });
+                                if (returns_to_shadow) {
+                                    continue;
+                                }
+                                if (!bodyCellsClear(edge_cells[(dx + 1) * 3 + dy + 1], current_fine,
+                                                    md_.start_pt, current_pos, direction)) {
                                     continue;
                                 }
                             }

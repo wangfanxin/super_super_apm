@@ -40,6 +40,7 @@ namespace super_planner {
 
         double start_WT_{0.0};
         double goal_passage_TT_{-1.0};
+        double recovery_stop_TT_{-1.0};
 
         /* The safe flight corridor */
         PolytopeVec sfc_{};
@@ -95,6 +96,7 @@ namespace super_planner {
             on_backup_start_TT = _on_backup_start_TT;
             on_backup_end_TT = _on_backup_end_TT;
             goal_passage_TT_ = -1.0;
+            recovery_stop_TT_ = -1.0;
         }
 
         void setGoalPassageTime(double time) {
@@ -103,6 +105,15 @@ namespace super_planner {
 
         double getGoalPassageTime() const {
             return flag_empty_ ? -1.0 : goal_passage_TT_;
+        }
+
+        void setRecoveryStopTime(double time) {
+            recovery_stop_TT_ = time;
+        }
+
+        // Keep the previous stop's role when PlanFromRest clears its guide.
+        double getRecoveryStopTime() const {
+            return recovery_stop_TT_;
         }
 
         double getTotalDuration() const {

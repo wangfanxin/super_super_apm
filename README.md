@@ -1,6 +1,6 @@
 # SUPER + Super-LIO + ArduPilot
 
-项目提供 Ubuntu/WSL2 避障仿真，以及 MID-360 LIO 和 LYG 动捕两套真机入口。默认仿真任务是 2 m/s 档、2.00 m 规划高度的密柱六边形，覆盖起飞、连续航点和降落。调整制动与重规划后复飞到达 8/8 航点、零接触，最小真值净空为 2.08 cm，第 7 段仍出现一次回退。100 m 密柱直道的零接触验收仍待完成。 [飞行记录](docs/VALIDATION.md)
+项目提供 Ubuntu/WSL2 避障仿真，以及 MID-360 LIO 和 LYG 动捕两套真机入口。默认任务在 2.00 m 规划高度飞密柱六边形，规划上限为 2 m/s、5 m/s²、5 m/s³。当前候选构建在默认地图完成 8/8 航点和降落，因接触未通过。更高加速度和 jerk 的 B 档是 SITL 实验配置。 [地图与验收](docs/VALIDATION.md)
 
 | 文档 | 内容 |
 | --- | --- |
@@ -66,7 +66,7 @@ super_super_apm/
 
 ## 1. 准备 Ubuntu 和 ROS 2
 
-复验环境是 WSL2 Ubuntu 24.04 x86_64 与 ROS 2 Jazzy。建议将仓库放在 WSL 的 Linux 文件系统，例如 `~/super_super_apm`，构建和录制默认写在仓库内的 `.build`、`.runs`。脚本也识别 Ubuntu 22.04 的 ROS 2 Humble，本轮部署验收使用 Jazzy。
+SITL 复验使用 WSL2 Ubuntu 24.04 x86_64 与 ROS 2 Jazzy。WSL 下可把仓库放在 Linux 文件系统，例如 `~/super_super_apm`。脚本也识别 Ubuntu 22.04 的 ROS 2 Humble。
 
 先完成 ROS 2 的 apt 源配置，再在同一个 Bash 会话中执行。 [Jazzy 官方安装](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html) · [Humble 官方安装](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)
 
@@ -86,8 +86,10 @@ source "/opt/ros/${ros_distro}/setup.bash"
 
 ## 2. 克隆并部署
 
+以下命令检出本页对应的候选分支。
+
 ```bash
-git clone https://github.com/wangfanxin/super_super_apm.git
+git clone --branch codex/super-sitl-2ms https://github.com/wangfanxin/super_super_apm.git
 cd super_super_apm
 python3 -m venv --system-site-packages .build/venv
 source .build/venv/bin/activate
@@ -110,14 +112,14 @@ make fly WORLD=corridor8x100_dense.yaml TAG=line
 make evidence TAG=hex-01-01
 ```
 
-`make fly` 默认飞一圈六边形，`make demo` 用同一配置飞两趟。每趟在 `.runs/missionA-<tag>-NN-AA/` 保存原始记录、评分、运行时地图和规划配置。打开 `figures/index.html` 查看 11 张图。图中同时有实际下发的规划参考、实飞真值和名义航点直连。批量运行及各地图的结果见[验证文档](docs/VALIDATION.md)。
+`make fly` 飞一趟，`make demo` 用同一默认配置飞两趟。每趟在 `.runs/missionA-<tag>-NN-AA/` 保存评分、原始记录和配置快照。打开 `figures/index.html` 查看图册。 [评分与图册](docs/VALIDATION.md#评分与图册)
 
 ## 4. 真机入口
 
-在新 Orin NX 上按前两节准备 ROS 2 和 Python，安装 `requirements.txt` 后选择真机模式。两种入口都可从本仓库部署。
+在 Orin NX 上按前两节准备 ROS 2 和 Python，安装 `requirements.txt` 后按定位来源选择构建命令。
 
-- `make deploy MODE=real REAL_SOURCE=lio` 构建 MID-360 驱动和 Super-LIO，并自动在 `.build/real/livox-sdk2` 中构建锁定的 Livox-SDK2。复制 `lio_real_deploy/site.env.example` 为 `site.env`，填写 `LIVOX_HOST_IP` 和 `LIVOX_LIDAR_IP`。
-- `make deploy MODE=real REAL_SOURCE=mocap` 构建 LYG 动捕模式，接收器与所需的 Protobuf 定义均随仓库提供。复制 `mocap_real_deploy/site.env.example` 为 `site.env`，填写 `MOCAP_HOST`。
+- `make deploy MODE=real REAL_SOURCE=lio` 构建 MID-360 与 Super-LIO 链路。
+- `make deploy MODE=real REAL_SOURCE=mocap` 构建 LYG 动捕链路。
 
 用相同的 `MODE`、`REAL_SOURCE` 执行 `make verify` 和 `make run`。默认先做传感器联调。构建依赖、现场标定与导航任务步骤见 [真机部署](docs/HARDWARE.md)。
 
@@ -142,7 +144,7 @@ WAYPOINTS="$PWD/route.yaml"
 make run MODE="$MODE" REAL_SOURCE="$REAL_SOURCE" WAYPOINTS="$WAYPOINTS"
 ```
 
-仿真用 `WORLD` 选地图，并把原地图的障碍、边界和新航点一起归档为 `world_used.yaml`，评分和图册读取这份快照。真机在对应 `site.env` 设 `REAL_STAGE=mission`，按飞控本地 ENU 填航点。`WAYPOINTS` 优先于 `REAL_MISSION`，本次启动的固定航点记录在 `waypoints_used.yaml`，人工悬停授权后开始发布。更新航点文件后重新启动下一趟。 [场地标定与真机授权](docs/HARDWARE.md)
+仿真用 `WORLD` 选地图，运行时地图快照保留修改后的任务航点。真机在 `site.env` 设 `REAL_STAGE=mission`，按飞控本地 ENU 填航点。`WAYPOINTS` 优先于 `REAL_MISSION`。 [场地标定与真机授权](docs/HARDWARE.md)
 
 ## 6. 路径与排查
 
