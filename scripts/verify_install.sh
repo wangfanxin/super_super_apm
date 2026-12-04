@@ -111,8 +111,6 @@ if [[ ${1:-} != --no-static ]]; then
   else
     bad "Static checks failed"
   fi
-elif ! python3 "$ROOT/scripts/check_frozen.py"; then
-  bad "Frozen map check failed"
 fi
 
 if [[ $fail == 0 ]]; then

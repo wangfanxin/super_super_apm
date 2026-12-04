@@ -12,13 +12,23 @@
 #  ArduPilot SITL is NOT built here -- it is a 1.5 GB checkout.  Run setup/fetch_ardupilot.sh first
 #  (or point ARDUPILOT_ROOT at an existing checkout); this script only reports whether it is present.
 #
-#    bash setup/build.sh [--no-lio]
+#    MODE=sim  bash setup/build.sh [--no-lio]                # Livox message interfaces
+#    MODE=real REAL_SOURCE=lio bash setup/build.sh           # builds the pinned Livox-SDK2 locally
+#    MODE=real REAL_SOURCE=mocap bash setup/build.sh         # no Livox hardware driver
 # =============================================================================
 set -eo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 . "$HERE/env.sh"
 set +u
+mode=${MODE:-sim}
+real_source=${REAL_SOURCE:-lio}
+case "$mode:$real_source" in
+  sim:*) livox_messages_only=ON ;;
+  real:lio) livox_messages_only=OFF ;;
+  real:mocap) ;;
+  *) echo "Choose MODE=sim or MODE=real with REAL_SOURCE=lio or mocap." >&2; exit 2 ;;
+esac
 if [ -z "${ROS_DISTRO:-}" ]; then
   echo 'Source ROS 2 Humble or Jazzy before building.' >&2
   exit 2
@@ -36,6 +46,7 @@ BUILD_LIO=1
 [ "${1:-}" = "--no-lio" ] && BUILD_LIO=0
 
 echo "==================== release build"
+echo "MODE             = $mode"
 dsh_env_summary
 echo
 
@@ -68,27 +79,61 @@ else
   exit 1
 fi
 
-# ---- 3/4. lio workspace ---------------------------------------------------------
+# ---- 3/4. sensor and command interfaces -----------------------------------------
 if [ "$BUILD_LIO" -eq 1 ]; then
-  echo
-  echo "== linking Super-LIO into $LIO_WS"
   mkdir -p "$LIO_WS/src"
-  for p in super_lio basic; do
-    ln -sfn "$SLAM_ROOT/$p" "$LIO_WS/src/$p"
-  done
-  if ! cmp -s "$SLAM_ROOT/livox_ros_driver2/package_ROS2.xml" "$SLAM_ROOT/livox_ros_driver2/package.xml"; then
-    cp "$SLAM_ROOT/livox_ros_driver2/package_ROS2.xml" "$SLAM_ROOT/livox_ros_driver2/package.xml"
-  fi
-  ln -sfn "$SLAM_ROOT/livox_ros_driver2" "$LIO_WS/src/livox_ros_driver2"
   ln -sfn "$ARDUPILOT_DIR/msgs/quadrotor_msgs" "$LIO_WS/src/quadrotor_msgs"
-  ls -l "$LIO_WS/src" | sed 's/^/   /'
 
-  echo "== colcon build (lio: super_lio + livox driver + msgs)"
+  packages=(quadrotor_msgs)
+  cmake_args=(-DCMAKE_BUILD_TYPE=Release)
+  if [[ "$mode:$real_source" == real:lio ]]; then
+    sdk_root="${REAL_LIVOX_SDK_BUILD:-$DSH_ROOT/.build/real/livox-sdk2}"
+    sdk_source="$sdk_root/src"
+    sdk_install="$sdk_root/install"
+    sdk_library="$sdk_install/lib/liblivox_lidar_sdk_shared.so"
+    echo "== building Livox-SDK2 $DSH_LIVOX_SDK2_COMMIT into $sdk_install"
+    if [[ $(git -C "$sdk_source" rev-parse --verify HEAD 2>/dev/null || true) != "$DSH_LIVOX_SDK2_COMMIT" ]]; then
+      git init -q "$sdk_source"
+      git -C "$sdk_source" fetch --depth 1 "$DSH_LIVOX_SDK2_REPO" "$DSH_LIVOX_SDK2_COMMIT"
+      git -C "$sdk_source" checkout --detach "$DSH_LIVOX_SDK2_COMMIT"
+    fi
+    cmake -S "$sdk_source" -B "$sdk_root/build" -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX="$sdk_install" -DCMAKE_CXX_FLAGS='-include cstdint'
+    cmake --build "$sdk_root/build" --parallel "$build_jobs" \
+      --target livox_lidar_sdk_shared livox_lidar_sdk_static
+    cmake --install "$sdk_root/build"
+    cmake_args+=("-DLIVOX_LIDAR_SDK_LIBRARY=$sdk_library" "-DLIVOX_LIDAR_SDK_INCLUDE_DIR=$sdk_install/include"
+                 "-DCMAKE_INSTALL_RPATH=$sdk_install/lib")
+  fi
+  if [[ "$mode:$real_source" != real:mocap ]]; then
+    for p in super_lio basic; do
+      ln -sfn "$SLAM_ROOT/$p" "$LIO_WS/src/$p"
+    done
+    if ! cmp -s "$SLAM_ROOT/livox_ros_driver2/package_ROS2.xml" "$SLAM_ROOT/livox_ros_driver2/package.xml"; then
+      cp "$SLAM_ROOT/livox_ros_driver2/package_ROS2.xml" "$SLAM_ROOT/livox_ros_driver2/package.xml"
+    fi
+    ln -sfn "$SLAM_ROOT/livox_ros_driver2" "$LIO_WS/src/livox_ros_driver2"
+    packages=(basic livox_ros_driver2 quadrotor_msgs super_lio)
+    cmake_args+=(-DDISTRO_ROS="$ROS_DISTRO" -DROS_EDITION=ROS2 -DLIVOX_MESSAGES_ONLY="$livox_messages_only")
+  fi
+
+  echo
+  echo "== building ${packages[*]} in $LIO_WS"
+  ls -l "$LIO_WS/src" | sed 's/^/   /'
   set +u
-  ( cd "$LIO_WS" && colcon build --executor sequential --packages-select basic livox_ros_driver2 quadrotor_msgs super_lio \
-      --cmake-args -DCMAKE_BUILD_TYPE=Release -DDISTRO_ROS="$ROS_DISTRO" -DROS_EDITION=ROS2 \
-      -DLIVOX_MESSAGES_ONLY=ON ) 2>&1 | tail -12
+  ( cd "$LIO_WS" && colcon build --executor sequential --packages-select "${packages[@]}" \
+      --cmake-args "${cmake_args[@]}" ) 2>&1 | tail -12
   set -u
+  if [[ "$mode:$real_source" == real:lio && ! -x "$LIO_WS/install/livox_ros_driver2/lib/livox_ros_driver2/livox_ros_driver2_node" ]]; then
+    echo 'The Livox hardware driver was not installed. Check the build log and Livox-SDK2 installation.' >&2
+    exit 1
+  fi
+fi
+
+if [ "$mode" = real ]; then
+  echo
+  echo "BUILD: real ($real_source) ROS workspaces ready"
+  exit 0
 fi
 
 echo

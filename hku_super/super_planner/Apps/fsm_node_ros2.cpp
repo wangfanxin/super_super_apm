@@ -79,9 +79,9 @@ int main(int argc, char** argv) {
 
     // 初始化FSM
 
-#define CONFIG_FILE_DIR(name) (std::string(std::string(ROOT_DIR) + "config/"+(name)))
+#define CONFIG_FILE_DIR(name) (std::string(std::string(ROOT_DIR) + "../config/"+(name)))
     auto fsm_ptr = std::make_shared<FsmRos2>();
-    std::string cfg_path = "click.yaml";
+    std::string cfg_path = "super_planner_sitl_2ms.yaml";
     node->declare_parameter("config_name", cfg_path);
     node->get_parameter("config_name", cfg_path);
     if (cfg_path.empty() || cfg_path.front() != '/') {

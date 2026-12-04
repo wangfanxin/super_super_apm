@@ -37,7 +37,11 @@ export ARDUPILOT_ROOT="${ARDUPILOT_ROOT:-$DSH_ROOT/.build/ardupilot}"
 # ---- optional machine-local overrides -------------------------------------------
 # An optional gitignored file can place workspaces and recordings on WSL's
 # native filesystem when the checkout is on a Windows drive.
-if [ -f "$DSH_ROOT/setup/runtime.env" ]; then
+if [ "${MODE:-sim}" = real ]; then
+  export WS_SUPER="${REAL_WS_SUPER:-$DSH_ROOT/.build/real/ws_super}"
+  export LIO_WS="${REAL_LIO_WS:-$DSH_ROOT/.build/real/lio_ws}"
+  export LIO_LOGS="${REAL_LOGS:-$DSH_ROOT/.runs/real}"
+elif [ -f "$DSH_ROOT/setup/runtime.env" ]; then
   # shellcheck disable=SC1090,SC1091
   . "$DSH_ROOT/setup/runtime.env"
 fi

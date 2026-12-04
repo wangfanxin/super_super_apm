@@ -15,14 +15,16 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
+from pathlib import Path
 import sys
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge_nodes"))
+from common.waypoints import read_waypoints
 
-def read(world):
-    cfg = yaml.safe_load(open(world)) or {}
+
+def read(cfg):
     mission = cfg.get("mission", {}) or {}
     corners = mission.get("corners", []) or []
     arena = (cfg.get("arena", {}) or {}).get("walls", {}) or {}
@@ -112,16 +114,36 @@ def main() -> int:
     ap.add_argument("--world", required=True)
     ap.add_argument("--shell", action="store_true")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--waypoints", type=Path)
+    ap.add_argument("--write-world", type=Path)
     args = ap.parse_args()
-    if not os.path.exists(args.world):
-        print("no world file at %s" % args.world, file=sys.stderr)
-        return 1
-    d = read(args.world)
+    if bool(args.waypoints) != bool(args.write_world):
+        ap.error("--waypoints and --write-world must be used together")
+    try:
+        world = Path(args.world)
+        cfg = yaml.safe_load(world.read_text(encoding="utf-8")) or {}
+        if args.waypoints:
+            if args.write_world.resolve() in (world.resolve(), args.waypoints.resolve()):
+                raise ValueError("--write-world must be separate from the input files")
+            cfg["mission"] = {**cfg.get("mission", {}), **read_waypoints(args.waypoints), "laps": 1}
+        d = read(cfg)
+    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as error:
+        ap.error(str(error))
     # A world whose mission lies outside its own arena is a geometry error that a flight would only
     # reveal as a mysterious geofence abort (MEASURED 2026-10-14: a 12 m corridor world generated with
     # --cells 18 puts the arena walls at +-9 m and the last corner at 12.5 m).  Say it here instead.
     x, y = d["arena"]["x"], d["arena"]["y"]
     outside = [c for c in d["corners"] if not (x[0] <= c[0] <= x[1] and y[0] <= c[1] <= y[1])]
+    if args.write_world:
+        arena = cfg.get("arena", {})
+        floor = max(0.0, arena.get("floor_z", 0.0))
+        ceiling = arena.get("ceiling_z", float("inf"))
+        if outside or not floor < cfg["mission"]["takeoff_alt"] < ceiling:
+            ap.error("Custom waypoints must be inside the simulation arena and above the launch height")
+        try:
+            args.write_world.write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        except OSError as error:
+            ap.error(str(error))
     if outside:
         print("WARNING: %d of %d corners lie outside the geofence (%.2f m): %s"
               % (len(outside), len(d["corners"]), d["geofence_m"],

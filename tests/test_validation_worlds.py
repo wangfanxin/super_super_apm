@@ -24,6 +24,29 @@ from raycast import World, cast, load_pattern, make_mount_rotation
 
 
 class ValidationWorldsTest(unittest.TestCase):
+    def test_custom_waypoints_preserve_map_and_reject_inconsistent_height(self):
+        root = Path(__file__).resolve().parents[1]
+        world = root / "sim/worlds/forest_hex20_dense.yaml"
+        base = yaml.safe_load(world.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as directory:
+            route = Path(directory) / "custom route.yaml"
+            snapshot = Path(directory) / "world_used.yaml"
+            cmd = [sys.executable, str(root / "scripts/world-info.py"), "--world", str(world),
+                   "--waypoints", str(route), "--write-world", str(snapshot), "--shell"]
+            route.write_text("mission: {takeoff_alt: 2.0, corners: [[0.8, 0.0], [1.0, 0.8]]}")
+            subprocess.run(cmd, check=True, capture_output=True)
+            used = yaml.safe_load(snapshot.read_text(encoding="utf-8"))
+            self.assertEqual(used["mission"]["corners"], [[0.8, 0., 2.], [1., .8, 2.]])
+            self.assertEqual(used["mission"]["laps"], 1)
+            self.assertEqual({k: v for k, v in used.items() if k != "mission"},
+                             {k: v for k, v in base.items() if k != "mission"})
+
+            route.write_text("mission: {takeoff_alt: 2.0, corners: [[0.8, 0.0, 3.0]]}")
+            failed = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(failed.returncode, 2)
+            self.assertIn("same height", failed.stderr)
+            self.assertEqual(yaml.safe_load(snapshot.read_text(encoding="utf-8")), used)
+
     def test_active_profile_inflates_one_axial_cell(self):
         config = Path(__file__).resolve().parents[1] / "hku_super/config/super_planner_sitl_2ms.yaml"
         rog = yaml.safe_load(config.read_text(encoding="utf-8"))["rog_map"]
@@ -223,19 +246,6 @@ class ValidationWorldsTest(unittest.TestCase):
         self.assertTrue(report["route_connected"])
         self.assertEqual(report["local_disconnected_legs"], [])
         self.assertEqual(report["blocked_ring_legs"], [2])
-
-    def test_narrow_straight_alias_uses_the_same_sections(self):
-        root = Path(__file__).resolve().parents[1]
-        original = self.load_test_world(STRAIGHT_DENSE_WORLD)
-        name = "corridor8x100_dense_narrow.yaml"
-        with tempfile.TemporaryDirectory() as output:
-            subprocess.run([sys.executable, str(root / "scripts/make_validation_worlds.py"),
-                            "--world", STRAIGHT_DENSE_WORLD, "--narrow-pillars", "--output-dir", output],
-                           check=True, stdout=subprocess.DEVNULL)
-            checked_in = Path(_paths.world(name))
-            self.assertEqual(checked_in.read_bytes(), (Path(output) / name).read_bytes())
-        narrow = yaml.safe_load(checked_in.read_text(encoding="utf-8"))
-        self.assertEqual(original, narrow)
 
     def test_dense_uses_requested_seed_without_retry_or_clearing_cells(self):
         template = yaml.safe_load(Path(_paths.world()).read_text(encoding="utf-8"))

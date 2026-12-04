@@ -43,6 +43,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
+#include <std_msgs/msg/header.hpp>
 #include <tf2_ros/transform_broadcaster.h>
 #include <visualization_msgs/msg/marker_array.hpp>
 
@@ -89,6 +90,8 @@ namespace rog_map {
             Pose pc_pose;
             Vec3f ray_origin;
             PointCloud pc;
+            std_msgs::msg::Header cloud_header;
+            rclcpp::Publisher<std_msgs::msg::Header>::SharedPtr map_update_pub;
             rclcpp::TimerBase::SharedPtr update_timer;
             mutex updete_lock;
         } rc_;
@@ -162,6 +165,9 @@ namespace rog_map {
             pcl::fromROSMsg(cloud_msg, temp_pc);
             std::lock_guard<std::mutex> lock(rc_.updete_lock);
             rc_.pc.swap(temp_pc);
+            if (rc_.map_update_pub) {
+                rc_.cloud_header = cloud_msg.header;
+            }
             rc_.pc_pose = std::make_pair(robot_state_.p, robot_state_.q);
             rc_.ray_origin = ray_origin ? *ray_origin : rc_.pc_pose.first;
             rc_.unfinished_frame_cnt++;
@@ -182,6 +188,7 @@ namespace rog_map {
             PointCloud temp_pc;
             Pose temp_pose;
             Vec3f ray_origin;
+            std_msgs::msg::Header cloud_header;
             int pending;
             {
                 std::lock_guard<std::mutex> lock(rc_.updete_lock);
@@ -192,6 +199,9 @@ namespace rog_map {
                 temp_pc.swap(rc_.pc);
                 temp_pose = rc_.pc_pose;
                 ray_origin = rc_.ray_origin;
+                if (rc_.map_update_pub) {
+                    cloud_header = rc_.cloud_header;
+                }
                 rc_.unfinished_frame_cnt = 0;
             }
             if (pending > 1) {
@@ -200,7 +210,10 @@ namespace rog_map {
                     << std::endl;
             }
 
-            updateProbMap(temp_pc, temp_pose, ray_origin);
+            const bool observed = updateProbMap(temp_pc, temp_pose, ray_origin);
+            if (observed && rc_.map_update_pub) {
+                rc_.map_update_pub->publish(cloud_header);
+            }
 
             writeTimeConsumingToLog(time_log_file_);
         }
@@ -397,6 +410,9 @@ namespace rog_map {
             vm_.mkr_arr_pub = nh_->create_publisher<visualization_msgs::msg::MarkerArray>("rog_map/map_bound", qos);
 
             if (cfg_.ros_callback_en) {
+                if (nh_->declare_parameter<bool>("publish_map_updates", false)) {
+                    rc_.map_update_pub = nh_->create_publisher<std_msgs::msg::Header>("/real/rog_map_update", 1);
+                }
                 rc_.odom_me_cbk_group = nh_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
                 rc_.cloud_me_cbk_group = nh_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
                 rclcpp::SubscriptionOptions so;

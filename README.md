@@ -1,13 +1,68 @@
-# SUPER + Super-LIO + ArduPilot SITL
+# SUPER + Super-LIO + ArduPilot
 
-在 Ubuntu/WSL2 上运行带 LiDAR 惯性定位的多旋翼避障仿真。默认任务是 2 m/s 档、2.00 m 规划高度的密柱六边形，覆盖起飞、连续航点和降落。当前六边形同配置两次通过 8/8 航点及零接触，最小真值净空分别为 3.12 cm 和 2.21 cm。100 m 密柱直道可运行，已有两趟接触记录，验收状态见[验证文档](docs/VALIDATION.md)。
+项目提供 Ubuntu/WSL2 避障仿真，以及 MID-360 LIO 和 LYG 动捕两套真机入口。默认仿真任务是 2 m/s 档、2.00 m 规划高度的密柱六边形，覆盖起飞、连续航点和降落。调整制动与重规划后复飞到达 8/8 航点、零接触，最小真值净空为 2.08 cm，第 7 段仍出现一次回退。100 m 密柱直道的零接触验收仍待完成。 [飞行记录](docs/VALIDATION.md)
 
 | 文档 | 内容 |
 | --- | --- |
 | [部署与使用（本页）](README.md) | 从克隆到构建、飞行、看图 |
 | [链路与版本差异](docs/ARCHITECTURE.md) | 完整闭环图、话题、频率、重要参数及相对原始 Git 的改动 |
 | [地图与验收](docs/VALIDATION.md) | 重飞与出图命令、地图生成、评分口径、实测结果 |
-| [真机迁移](docs/HARDWARE.md) | 传感器标定、ExternalNav、链路延时、失效保护和分阶段验证 |
+| [真机部署](docs/HARDWARE.md) | MID-360 和 LYG 动捕两个部署入口、现场标定和分阶段验收 |
+
+## 仓库目录
+
+```text
+super_super_apm/
+├── .github/
+│   └── workflows/           GitHub Actions 检查
+├── bridge_nodes/            定位、规划和飞控之间的 ROS 2 适配
+│   ├── common/              坐标变换、障碍几何、航点读取与轨迹计算
+│   ├── mavlink/             ExternalNav、PVA 下发和真机任务准入
+│   ├── planner/             规划指令接口和其他规划器的适配代码
+│   ├── supervisor/          SITL 起降和任务监督
+│   └── thin/                SUPER 启动、连续航点调度和仿真辅助节点
+├── calib/                   SITL 的 LIO 到任务坐标系标定
+├── docs/                    架构、地图验收和真机部署
+├── fcu_interface/
+│   ├── msgs/                记录和适配所用的 ROS 2 消息
+│   └── params/              SITL 飞控参数
+├── hku_super/
+│   ├── config/              默认 2 m/s SUPER 规划配置
+│   ├── super_planner/       A*、安全走廊、MINCO 及轨迹切换
+│   ├── rog_map/             局部占据图和膨胀层
+│   ├── mars_uav_sim/         SUPER 所用的 ROS 2 轨迹消息
+│   ├── mission_planner/     上游航点任务包和示例
+│   └── patches/             SUPER 源码补丁与状态检查
+├── lio_real_deploy/         MID-360 真机启动和现场配置模板
+├── mocap_real_deploy/       LYG 动捕真机启动、里程计适配和障碍清单模板
+├── scripts/                 SITL 启动、录包、地图生成、评分和图册
+│   └── arms/                单趟和重复飞行入口
+├── setup/                   依赖源码构建、运行环境和真机标定及任务模板
+├── sim/
+│   ├── src/                 虚拟 LiDAR/IMU、射线和仿真状态节点
+│   ├── worlds/              六边形、矩形、100 m 直道和对照地图
+│   ├── models/              1.63 kg SITL 机体模型
+│   ├── pattern/             MID-360 仿真射线表
+│   ├── patches/             ArduPilot SITL tap 与控制补丁
+│   ├── rviz/                仿真和回放视图
+│   └── legacy/              兼容的旧版 SITL 真值接口
+├── slam/
+│   ├── config/              共用的 Super-LIO 配置与 MID-360 真机覆盖项
+│   ├── super_lio/           LiDAR/IMU 融合定位和去畸变点云
+│   ├── livox_ros_driver2/    MID-360 ROS 2 驱动和消息定义
+│   └── basic/               Super-LIO 所用的基础库
+├── tests/                   配置、地图、定位接口和 MAVLink 的无飞行检查
+├── Makefile                 构建、运行、验收和出图命令
+├── PINS.env                 外部源码与构建输入的版本锁定
+├── requirements.txt        Python 依赖
+├── .editorconfig            编辑器格式规则
+├── .gitignore               Git 忽略规则
+├── CITATION.cff             引用信息
+├── VERSION                  发布版本
+└── README.md                部署与使用说明
+```
+
+`.build/` 和 `.runs/` 默认保存本地构建产物与飞行记录。`setup/runtime.env` 和两个真机目录中的 `site.env` 保存本地配置。这些路径均由 Git 忽略。`.git/` 存放 Git 管理的本地版本库元数据。
 
 ## 1. 准备 Ubuntu 和 ROS 2
 
@@ -57,7 +112,39 @@ make evidence TAG=hex-01-01
 
 `make fly` 默认飞一圈六边形，`make demo` 用同一配置飞两趟。每趟在 `.runs/missionA-<tag>-NN-AA/` 保存原始记录、评分、运行时地图和规划配置。打开 `figures/index.html` 查看 11 张图。图中同时有实际下发的规划参考、实飞真值和名义航点直连。批量运行及各地图的结果见[验证文档](docs/VALIDATION.md)。
 
-## 4. 路径与排查
+## 4. 真机入口
+
+在新 Orin NX 上按前两节准备 ROS 2 和 Python，安装 `requirements.txt` 后选择真机模式。两种入口都可从本仓库部署。
+
+- `make deploy MODE=real REAL_SOURCE=lio` 构建 MID-360 驱动和 Super-LIO，并自动在 `.build/real/livox-sdk2` 中构建锁定的 Livox-SDK2。复制 `lio_real_deploy/site.env.example` 为 `site.env`，填写 `LIVOX_HOST_IP` 和 `LIVOX_LIDAR_IP`。
+- `make deploy MODE=real REAL_SOURCE=mocap` 构建 LYG 动捕模式，接收器与所需的 Protobuf 定义均随仓库提供。复制 `mocap_real_deploy/site.env.example` 为 `site.env`，填写 `MOCAP_HOST`。
+
+用相同的 `MODE`、`REAL_SOURCE` 执行 `make verify` 和 `make run`。默认先做传感器联调。构建依赖、现场标定与导航任务步骤见 [真机部署](docs/HARDWARE.md)。
+
+## 5. 自定义航点
+
+仿真与真机共用 `WAYPOINTS`，可在 Shell 脚本中设置成航点 YAML 路径。航点按文件顺序交给 SUPER，单位为米，顺序为东、北、上。`[E,N]` 自动补任务高度，写成 `[E,N,U]` 时每个 `U` 都要等于 `takeoff_alt`。
+
+```yaml
+mission:
+  takeoff_alt: 2.0
+  corners:
+    - [0.8, 0.0]
+    - [1.0, 0.8]
+```
+
+将文件保存为 `route.yaml` 后，可在同一个启动脚本中按运行模式调用。
+
+```bash
+MODE=sim                     # sim 或 real
+REAL_SOURCE=lio              # 真机可选 lio 或 mocap
+WAYPOINTS="$PWD/route.yaml"
+make run MODE="$MODE" REAL_SOURCE="$REAL_SOURCE" WAYPOINTS="$WAYPOINTS"
+```
+
+仿真用 `WORLD` 选地图，并把原地图的障碍、边界和新航点一起归档为 `world_used.yaml`，评分和图册读取这份快照。真机在对应 `site.env` 设 `REAL_STAGE=mission`，按飞控本地 ENU 填航点。`WAYPOINTS` 优先于 `REAL_MISSION`，本次启动的固定航点记录在 `waypoints_used.yaml`，人工悬停授权后开始发布。更新航点文件后重新启动下一趟。 [场地标定与真机授权](docs/HARDWARE.md)
+
+## 6. 路径与排查
 
 | 情况 | 检查方式 |
 | --- | --- |
@@ -67,4 +154,4 @@ make evidence TAG=hex-01-01
 | 下载或构建失败 | 查阅 `make deploy` 当时的报错。原生 SITL 的 waf 明细见 `$ARDUPILOT_ROOT/build/sitl-native.log`。 |
 | 飞行中断或评分失败 | 保留运行目录，先看 `score.json`、`manifest.json` 与 `figures/index.html`，再看 `traj.log`、`lio.log`、`sitl.log` 和 `fcu_client.log`。 |
 
-改动飞行链路时应执行 `make check` 并保存对应的 SITL 评分。机器本地配置、二进制、录包和飞行图进入构建或运行目录。真实飞控接入前，按照[真机迁移与验收](docs/HARDWARE.md)重新验证。
+改动飞行链路时应执行 `make check` 并保存对应的 SITL 评分。机器本地配置、二进制、录包和飞行图进入构建或运行目录。真实飞控接入前，按照[真机部署与验收](docs/HARDWARE.md)重新验证。

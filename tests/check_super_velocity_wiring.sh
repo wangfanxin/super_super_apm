@@ -27,9 +27,7 @@ grep -q "robot_state_.v = v_world;" hku_super/rog_map/src/rog_map/rog_map.cpp \
     || note "ROGMap no longer stores the velocity into robot_state_.v"
 grep -q "q_odom \* v_body" hku_super/rog_map/include/rog_map_ros/rog_map_ros2.hpp \
     || note "rog_map's odometry callback no longer rotates the twist into the world frame"
-# the planner must actually use that state (hot_start injection) -- config + code
-grep -q "hot_start_en: true" hku_super/config/super_planner_hex.yaml \
-    || note "super_planner_hex.yaml no longer enables hot_start_en (the whole point of the wiring)"
+# Check the consumer of the velocity for profiles that enable hot start.
 grep -q "Vec3f v0 = robot_state_.v;" hku_super/super_planner/src/super_core/super_planner.cpp \
     || note "super_planner.cpp no longer injects robot_state_.v as the rest2rest initial velocity"
 # a clean checkout has to build: the upstream CMakeLists hardcoded the author's absolute include path

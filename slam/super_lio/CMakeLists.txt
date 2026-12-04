@@ -109,11 +109,7 @@ install(DIRECTORY
   DESTINATION include/${PROJECT_NAME}
 )
 
-install(DIRECTORY launch/
-  DESTINATION share/${PROJECT_NAME}/launch
-)
-
-install(DIRECTORY config/
+install(FILES ../config/livox_360.yaml ../config/livox_360_real.yaml
   DESTINATION share/${PROJECT_NAME}/config
 )
 

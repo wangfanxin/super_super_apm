@@ -6,28 +6,11 @@ if [ -z "${DSH_ROOT:-}" ]; then
   [ -f "$_dsh/setup/env.sh" ] && . "$_dsh/setup/env.sh"
 fi
 # -----------------------------------------------------------------------------
-# Static gate before any takeoff (round 87): SPEC self-check + frozen-map check.
-# Kept as a script because passing "|" inside a grep pattern through the Windows
-# shell to bash keeps getting mangled -- see docs/internal/FLIGHT-ANALYSIS.md §41 note 3.
+# Validate the release maps and the planner source patches.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 
-echo "===== spec_check.py"
-python3 scripts/spec_check.py > /tmp/static_spec.txt 2>&1
-rc_spec=$?
-grep -n -e FAIL /tmp/static_spec.txt || echo "(no FAIL rows)"
-tail -2 /tmp/static_spec.txt
-echo "spec rc=$rc_spec"
-
-echo
-echo "===== check_frozen.py"
-python3 scripts/check_frozen.py > /tmp/static_frozen.txt 2>&1
-rc_frozen=$?
-grep -n -e FAIL /tmp/static_frozen.txt || echo "(no FAIL rows)"
-tail -3 /tmp/static_frozen.txt
-echo "frozen rc=$rc_frozen"
-
-echo
+python3 tests/test_validation_worlds.py || exit 1
 echo "===== the patches that remain in the BUILT source (10/15/17/20/22 + 9/18)"
 rc_patch=0
 PATCHES=hku_super/patches
@@ -42,7 +25,7 @@ echo "patch rc=$rc_patch"
 
 
 echo
-if [ "$rc_spec" -eq 0 ] && [ "$rc_frozen" -eq 0 ] && [ "${rc_patch:-1}" -eq 0 ]; then
+if [ "${rc_patch:-1}" -eq 0 ]; then
   echo "STATIC GATE: PASS (clear to fly)"
   exit 0
 fi

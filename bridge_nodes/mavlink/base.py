@@ -72,6 +72,8 @@ class LocalState:
     # Atomically replaced by the receive thread: FCU boot time, local receive time, position, velocity.
     position_sample: tuple = (0, 0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
     messages: list = field(default_factory=list)     # recent statustext, for the record
+    last_ekf_us: int = 0
+    last_landed_us: int = 0
 
     def age_us(self, now_us: int) -> int:
         return now_us - self.last_position_us if self.last_position_us else 10 ** 9

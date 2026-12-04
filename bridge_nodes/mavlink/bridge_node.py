@@ -25,8 +25,9 @@ from pymavlink import mavutil
 
 from common import frames
 from mavlink import nav_gates
+from mavlink.real_gate import RealMissionGate
 from planner.cmd_stream import (CmdSample, FRAME_L, TRAJECTROY_STATUS_ABORT,
-                                TRAJECTORY_STATUS_COMPLETED)
+                                TRAJECTORY_STATUS_COMPLETED, TRAJECTORY_STATUS_READY)
 
 #: The frame names the relay accepts on `header.frame_id`.  `lio_world` is ours; `world` is ego's name for
 #: its own planning world, which is the same frame under a different name (the adopted interface, section
@@ -78,7 +79,7 @@ class CmdRelay:
         self._rx_n = 0
 
     # ---- the subscription ------------------------------------------------------------------------
-    def attach(self, node):
+    def attach(self, node, *, volatile=False):
         """Create the `/plan/cmd` subscription on an existing rclpy node.
 
         RELIABLE + TRANSIENT_LOCAL + a small depth, matching the publisher's own QoS: the plan box starts
@@ -89,7 +90,7 @@ class CmdRelay:
         from quadrotor_msgs.msg import PositionCommand
         qos = QoSProfile(depth=10, history=HistoryPolicy.KEEP_LAST,
                          reliability=ReliabilityPolicy.RELIABLE,
-                         durability=DurabilityPolicy.TRANSIENT_LOCAL)
+                         durability=DurabilityPolicy.VOLATILE if volatile else DurabilityPolicy.TRANSIENT_LOCAL)
         self._msg_type = PositionCommand
         return node.create_subscription(PositionCommand, self.topic, self.on_cmd, qos)
 
@@ -270,6 +271,15 @@ class BridgeProcess:
 
     def __init__(self, args, bridge=None, node=None):
         self.args = args
+        self.real_stage = getattr(args, "real_stage", None)
+        self.real_gate = None
+        if self.real_stage == "mission":
+            self.real_gate = RealMissionGate(
+                args.real_mission_z, max_xy_error=args.real_max_xy_error,
+                max_z_error=args.real_max_z_error, start_z_tolerance=args.real_start_z_tolerance)
+        self.real_start = None
+        self.real_stop_reason = None
+        self.real_map_stamp_us = 0
         self._injected_bridge = bridge
         self._injected_node = node
         # an injected transport is live from construction: the merged client's bench/setup calls
@@ -401,7 +411,7 @@ class BridgeProcess:
         from rclpy.node import Node
         from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPolicy
         from nav_msgs.msg import Odometry
-        from std_msgs.msg import String
+        from std_msgs.msg import Header, String
         from geometry_msgs.msg import PoseStamped
         node = node if node is not None else self._injected_node
         if node is not None:
@@ -420,7 +430,14 @@ class BridgeProcess:
                              reliability=ReliabilityPolicy.RELIABLE,
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.node.create_subscription(Odometry, self.args.lio_topic, self.on_lio, best_effort)
-        self.node.create_subscription(PoseStamped, self.args.trigger_topic, self.on_trigger, latched)
+        if self.real_gate is not None:
+            from std_srvs.srv import Trigger
+            self._real_trigger = self.node.create_publisher(PoseStamped, self.args.trigger_topic, 1)
+            self.node.create_subscription(Header, "/real/rog_map_update", self.on_real_map, 1)
+            self.node.create_service(Trigger, "/real/start_mission", self.start_real_mission)
+            self.node.create_service(Trigger, "/real/stop_mission", self.stop_real_mission)
+        elif self.real_stage is None:
+            self.node.create_subscription(PoseStamped, self.args.trigger_topic, self.on_trigger, latched)
         self.status_pub = self.node.create_publisher(String, self.args.status_topic, 10)
         # the FCU's own estimate on a topic (see `tick()`); empty topic = off, which is what every sortie up to
         # round 78 used
@@ -439,7 +456,7 @@ class BridgeProcess:
         if (self.args.ff_vel_max or self.args.ff_acc_max or self.args.ff_acc_slew
                 or self.args.ff_acc_zero_z or self.args.lio_vel_topic):
             self.log("bridge: legacy --ff-* / --lio-vel-topic options have no effect")
-        self.relay.attach(self.node)
+        self._cmd_subscription = self.relay.attach(self.node, volatile=self.real_stage is not None)
         self.rclpy = rclpy
 
     # ---- callbacks ---------------------------------------------------------------------------------
@@ -478,6 +495,82 @@ class BridgeProcess:
         GUIDED's take-off SubMode (MEASURED: a position setpoint cancels a takeoff)."""
         self.relay.enable("the supervisor's %s" % self.args.trigger_topic)
 
+    def source_is_fresh(self, source_us, maximum_age):
+        age = (self.node.get_clock().now().nanoseconds // 1_000 - source_us) * 1e-6
+        return source_us > 0 and -0.05 <= age <= maximum_age
+
+    def on_real_map(self, header):
+        self.real_map_stamp_us = stamp_us(header.stamp)
+
+    def real_readiness(self, now, *, start=False):
+        if not self.source_is_fresh(self.real_map_stamp_us, 0.5):
+            return "No recent ROG-Map observation integrated"
+        nav_ok = (self.nav_sent > 0 and now - self._nav_last_ok_wall <= self._nav_max_age
+                  and now - self.lio["last_wall"] <= self._nav_max_age and self._nav_sample_ok
+                  and self.source_is_fresh(self.lio["t_us"], self._nav_max_age))
+        lio_position_w = frames.l_to_wire(self.lio["p"], self.calib)
+        return self.real_gate.readiness(self.bridge.state(), now, nav_ok, lio_position_w, start=start)
+
+    def start_real_mission(self, request, response):                       # noqa: ARG002
+        from geometry_msgs.msg import PoseStamped
+
+        now = time.monotonic()
+        if self.real_start is not None or self.real_stop_reason is not None:
+            response.message = self.real_stop_reason or "Mission already triggered"
+            return response
+        reason = self.real_readiness(now, start=True)
+        if reason is None and (
+                self._real_trigger.get_subscription_count() != 1
+                or self._cmd_subscription.get_publisher_count() != 1):
+            reason = "Expected one planner on the real trigger and PVA topics"
+        if reason is not None:
+            response.message = reason
+            return response
+        trigger = PoseStamped()
+        trigger.header.stamp = self.node.get_clock().now().to_msg()
+        trigger.header.frame_id = FRAME_L
+        trigger.pose.orientation.w = 1.0
+        self._real_trigger.publish(trigger)
+        self.real_start = now, stamp_us(trigger.header.stamp)
+        response.success = True
+        response.message = "Planner triggered; waiting for fresh PVA"
+        return response
+
+    def lock_real_mission(self, reason):
+        self.real_stop_reason = reason
+        self.relay.disable(reason)
+        self.log(f"real mission output locked: {reason}. Pilot retains flight-mode authority.")
+
+    def stop_real_mission(self, request, response):                        # noqa: ARG002
+        if self.real_stop_reason is None:
+            self.lock_real_mission("operator disabled PVA")
+        response.success = True
+        response.message = self.real_stop_reason
+        return response
+
+    def update_real_relay(self, now):
+        if self.real_start is None or self.real_stop_reason is not None:
+            return
+        reason = self.real_readiness(now)
+        if reason is not None:
+            self.lock_real_mission(reason)
+            return
+        start_wall, start_stamp = self.real_start
+        sample = self.relay.newest
+        fresh = (sample is not None and self.relay.newest_source_us > start_stamp
+                 and self.relay.newest_wall >= start_wall
+                 and self.relay.age_s(now) < self.args.silence_abort_s
+                 and self.source_is_fresh(self.relay.newest_source_us, self.args.silence_abort_s))
+        if not fresh:
+            if self.relay.enabled or now - start_wall > 2.0:
+                self.lock_real_mission("fresh post-trigger PVA unavailable")
+            return
+        if sample.trajectory_flag != TRAJECTORY_STATUS_READY:
+            reason = "mission completed" if self.relay.completed else "planner stopped or aborted"
+            self.lock_real_mission(reason)
+        elif not self.relay.enabled:
+            self.relay.enable("fresh PVA after manual airborne start")
+
     # ---- the loop ----------------------------------------------------------------------------------
     def send_nav_sample(self, now):
         """Send a fresh odometry sample once and record any refusal."""
@@ -498,6 +591,8 @@ class BridgeProcess:
         age = now - self.lio["last_wall"]
         refused = nav_gates.refusal_reason(self._nav_sample_ok, age, self._nav_quality,
                                            self._nav_min_quality, self._nav_max_age)
+        if self.real_stage is not None and not self.source_is_fresh(source_us, self._nav_max_age):
+            refused = 2
         if not refused and source_us == self._nav_sent_source_us:
             return
         if refused == 2:
@@ -512,7 +607,6 @@ class BridgeProcess:
                 self.nav_resets += 1
                 self.log("bridge: estimator feed resumed after %.2f s (reset_counter=%d)"
                          % (now - self._nav_last_ok_wall, self._nav_reset_counter))
-            self._nav_last_ok_wall = now
             # The pose and velocity apply at the LIO/IMU sample time. The FCU
             # converts this clock to boot time before EKF fusion.
             feed_us = source_us
@@ -524,6 +618,7 @@ class BridgeProcess:
                                             z_trim=self.args.nav_z_trim_m,
                                             quality=self._nav_quality,
                                             reset_counter=self._nav_reset_counter)
+            self._nav_last_ok_wall = now
             self._nav_sent_source_us = source_us
             self.nav_sent += 1
             self._nav_n += 1
@@ -703,7 +798,11 @@ class BridgeProcess:
         # MEASURED the hard way: the other order died with "'BridgeProcess' object has no attribute
         # 'bridge'" two seconds into a sortie -- the second startup failure of this process, and both were
         # process-boundary mistakes rather than transport ones.
-        self.bridge = self._injected_bridge or MavlinkBridge(url=self.args.mav, log=self.log)
+        transport = {}
+        if self.real_stage is not None:
+            transport = dict(baud=self.args.real_baud, real_target_system=self.args.real_target_system,
+                             position_hz=20.0, attitude_hz=10.0)
+        self.bridge = self._injected_bridge or MavlinkBridge(url=self.args.mav, log=self.log, **transport)
         self.start_ros()
         self.open_logs()
         self.log("bridge/process: ready.  It owns the estimator feed (331) and the plan's setpoints (84) "
@@ -760,12 +859,15 @@ class BridgeProcess:
         """
         now = time.monotonic() if now is None else now
         st = self.bridge.state() if self.bridge is not None else None
-        if st is not None and self.relay is not None and self.relay.enabled and st.armed and st.mode not in ("GUIDED", ""):
-            self.relay.disable("the FCU left GUIDED (%s): the plan is off the wire" % st.mode)
-        if self.relay is not None and self.relay.aborted and self.relay.enabled:
-            self.relay.disable("the plan declared the tour ABORTED")
-        if self.relay is not None and self.relay.completed and self.relay.enabled:
-            self.relay.disable("the plan declared the tour COMPLETE")
+        if self.real_stage is not None:
+            self.update_real_relay(now)
+        elif self.relay is not None and self.relay.enabled:
+            if st is not None and st.armed and st.mode not in ("GUIDED", ""):
+                self.relay.disable("the FCU left GUIDED (%s): the plan is off the wire" % st.mode)
+            elif self.relay.aborted:
+                self.relay.disable("the plan declared the tour ABORTED")
+            elif self.relay.completed:
+                self.relay.disable("the plan declared the tour COMPLETE")
         self.tick(now)
         if now - self.last_status > 0.2:
             self.last_status = now
@@ -788,33 +890,10 @@ class BridgeProcess:
         import signal as _signal
         _signal.signal(_signal.SIGTERM, on_term)
         _signal.signal(_signal.SIGINT, on_term)
-        period = 1.0 / self.args.wire_hz
         while self.rclpy.ok() and not stop["flag"]:
             self.bridge.poll()
             self.rclpy.spin_once(self.node, timeout_sec=0.0)
-            now = time.monotonic()
-            # ONE-WAY OVERRIDE, LOCALLY ENFORCED: if the FCU is no longer in GUIDED the setpoints this
-            # process streams are inert, so it stops sending them.  The supervisor's mode change is the
-            # authority; this is the transport refusing to talk into a mode that cannot hear it.
-            st = self.bridge.state()
-            if self.relay.enabled and st.armed and st.mode not in ("GUIDED", ""):
-                self.relay.disable("the FCU left GUIDED (%s): the plan is off the wire" % st.mode)
-            if self.relay.aborted and self.relay.enabled:
-                self.relay.disable("the plan declared the tour ABORTED")
-            if self.relay.completed and self.relay.enabled:
-                self.relay.disable("the plan declared the tour COMPLETE")
-            self.tick(now)
-            if now - self.last_status > 0.2:
-                self.last_status = now
-                if self.status_pub is not None:
-                    # PHASE 3 regression fix: `String` used to be imported in this function's scope; the
-                    # publish moved into `step()` (merged mode) and this copy lost the name -- MEASURED on
-                    # `missionA-phase3c-01-01`: NameError on the FIRST status tick killed the bridge, the FCU
-                    # then refused to arm ("Arm: VisOdom: not healthy") and the sortie aborted at 11 s.
-                    from std_msgs.msg import String as _String
-                    msg = _String()
-                    msg.data = self.status_line()
-                    self.status_pub.publish(msg)
+            self.step()
             time.sleep(0.0005)
         self.log("bridge/process: stopping.  %s" % self.status_line())
         self.log("bridge/process: final: %d setpoints, %d external-nav messages"
@@ -917,7 +996,31 @@ def add_bridge_arguments(ap):
 def bridge_main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="the bridge as its own process (F2)")
     add_bridge_arguments(ap)
+    ap.add_argument("--real-stage", choices=("nav", "mission"))
+    ap.add_argument("--real-baud", type=int)
+    ap.add_argument("--real-target-system", type=int)
+    ap.add_argument("--real-mission-z", type=float)
+    ap.add_argument("--real-max-xy-error", type=float, default=0.50)
+    ap.add_argument("--real-max-z-error", type=float, default=0.25)
+    ap.add_argument("--real-start-z-tolerance", type=float, default=0.30)
     args = ap.parse_args(argv)
+    if args.real_stage is not None:
+        if not args.calib_file or not args.real_target_system or not 1 <= args.real_target_system <= 255:
+            ap.error("real mode requires a site calibration and a target ArduPilot system ID")
+        if os.environ.get("MAVLINK20") != "1":
+            ap.error("set MAVLINK20=1 before launching the real bridge")
+        if args.mav.startswith("/dev/") and (args.real_baud is None or args.real_baud <= 0):
+            ap.error("real serial links require the configured baud rate")
+        if not (math.isfinite(args.nav_max_age_s) and 0 < args.nav_max_age_s <= 0.30
+                and math.isfinite(args.silence_abort_s) and 0 < args.silence_abort_s <= 0.30):
+            ap.error("real nav and PVA must have positive freshness limits no greater than 0.30 s")
+        if args.nav_lead_s or args.nav_z_trim_m or args.nav_reset_gap_s:
+            ap.error("real mode uses measured poses without lead, altitude trim or inferred resets")
+        if args.real_stage == "mission" and args.real_mission_z is None:
+            ap.error("provide the planned altitude in the FCU local frame for real mission start")
+        if args.real_stage == "mission" and (
+                args.cmd_topic == "/plan/cmd" or args.trigger_topic == TRIGGER_TOPIC_DEFAULT):
+            ap.error("use dedicated real PVA and trigger topics")
     return BridgeProcess(args).run()
 
 

@@ -1,0 +1,14 @@
+# Overrides for the physical MID-360. All other tuning comes from livox_360.yaml.
+/**:
+  ros__parameters:
+    lio.sensor.lidar_type: 1
+    lio.sensor.gravity_norm: 9.7946
+    # Driver extrinsics stay zero; the LIO applies the measured lever arm.
+    lio.extrinsic.lidar_imu: [-0.011, -0.02329, 0.04412,
+                              1.0, 0.0, 0.0,
+                              0.0, 1.0, 0.0,
+                              0.0, 0.0, 1.0]
+    # Previous aircraft's 45-degree mount. Verify translation and sign on the actual aircraft.
+    lio.extrinsic.odom_robo: [0.085, 0.0, 0.075, 0.0, 45.0, 0.0]
+    lio.kf.level_with_launch_floor: false
+    lio.kf.track_level_floor: false

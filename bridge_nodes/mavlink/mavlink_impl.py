@@ -59,16 +59,36 @@ POS_VEL_ACC_YAW_MASK = IGNORE_YAW_RATE
 
 
 class MavlinkBridge(Bridge):
+    real_target_system: int | None = None
+
     def __init__(self, url="tcp:127.0.0.1:5760", log=None, request_hz=50.0,
-                 position_hz=50.0, attitude_hz=50.0):
+                 position_hz=50.0, attitude_hz=50.0, baud=None,
+                 real_target_system=None):
         super().__init__(log=log)
         if mavutil is None:
             raise RuntimeError("pymavlink is not installed")
+        if real_target_system is not None and (
+                type(real_target_system) is not int or not 1 <= real_target_system <= 255):
+            raise ValueError("real_target_system must be a MAVLink system ID from 1 to 255")
+        if baud is not None and (type(baud) is not int or baud <= 0):
+            raise ValueError("baud must be a positive integer")
         self.url = url
-        self.mav = mavutil.mavlink_connection(url)
-        self.mav.wait_heartbeat(timeout=10)
+        self.real_target_system = real_target_system
         self._state = LocalState()
         self._state.ekf_origin_set = False
+        self.mav = mavutil.mavlink_connection(url) if baud is None else mavutil.mavlink_connection(url, baud=baud)
+        if real_target_system is None:
+            self.mav.wait_heartbeat(timeout=10)
+        else:
+            try:
+                heartbeat = self._wait_real_heartbeat()
+                if not hasattr(self.mav.mav, "odometry_send"):
+                    raise RuntimeError("MAVLink 2 is required for ODOMETRY on the real flight controller link")
+                self.mav.target_system, self.mav.target_component = self._target()
+                self._record_heartbeat(heartbeat)
+            except Exception:
+                self.mav.close()
+                raise
         self._sent_positions = 0
         self._sent_nav = 0
         self._started = time.monotonic()
@@ -108,6 +128,36 @@ class MavlinkBridge(Bridge):
         with self._tx_lock:
             fn(*args)
 
+    def _target(self):
+        if self.real_target_system is not None:
+            return self.real_target_system, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
+        return self.mav.target_system, self.mav.target_component
+
+    def _is_real_autopilot_heartbeat(self, message):
+        copter_types = (mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_TYPE_COAXIAL,
+                        mavutil.mavlink.MAV_TYPE_HEXAROTOR, mavutil.mavlink.MAV_TYPE_OCTOROTOR,
+                        mavutil.mavlink.MAV_TYPE_TRICOPTER, mavutil.mavlink.MAV_TYPE_DODECAROTOR)
+        return ((message.get_srcSystem(), message.get_srcComponent()) == self._target()
+                and message.autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
+                and message.type in copter_types)
+
+    def _wait_real_heartbeat(self, timeout=10.0):
+        until = time.monotonic() + timeout
+        while (remaining := until - time.monotonic()) > 0:
+            message = self.mav.recv_match(type="HEARTBEAT", blocking=True, timeout=min(remaining, 0.25))
+            if message is not None and self._is_real_autopilot_heartbeat(message):
+                return message
+        raise TimeoutError(f"No ArduPilot heartbeat from system {self.real_target_system} on {self.url}")
+
+    def _record_heartbeat(self, message):
+        previous = (self._state.mode, self._state.armed)
+        self._state.armed = bool(message.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
+        self._state.mode = MODE_NAME.get(message.custom_mode, "mode%d" % message.custom_mode)
+        if previous != (self._state.mode, self._state.armed):
+            self.log("bridge/mavlink: FCU state %s armed=%s -> %s armed=%s"
+                     % (*previous, self._state.mode, self._state.armed))
+        self._state.last_heartbeat_us = int(time.monotonic() * 1e6)
+
     def request_rates(self):
         """Ask THIS link for the messages it needs (511), and let a caller ask AGAIN.
 
@@ -132,7 +182,7 @@ class MavlinkBridge(Bridge):
     # ---- plumbing ---------------------------------------------------------------------------
     def _request_message(self, msg_id: int, hz: float):
         self.mav.mav.command_long_send(
-            self.mav.target_system, self.mav.target_component,
+            *self._target(),
             mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, 0,
             msg_id, int(1e6 / hz), 0, 0, 0, 0, 0)
 
@@ -142,6 +192,10 @@ class MavlinkBridge(Bridge):
             if m is None:
                 break
             t = m.get_type()
+            if self.real_target_system is not None and (
+                    (m.get_srcSystem(), m.get_srcComponent()) != self._target()
+                    or (t == "HEARTBEAT" and not self._is_real_autopilot_heartbeat(m))):
+                continue
             if t == "LOCAL_POSITION_NED":
                 # the FCU's local frame is NED; the interface is ENU labels with z up
                 self._state.pos = [m.y, m.x, -m.z]
@@ -151,13 +205,7 @@ class MavlinkBridge(Bridge):
                 self._state.position_sample = (int(m.time_boot_ms), self._state.last_position_us,
                                                tuple(self._state.pos), tuple(self._state.vel))
             elif t == "HEARTBEAT":
-                _was = (self._state.armed, self._state.mode)
-                self._state.armed = bool(m.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
-                self._state.mode = MODE_NAME.get(m.custom_mode, "mode%d" % m.custom_mode)
-                if _was != (self._state.armed, self._state.mode):
-                    self.log("bridge/mavlink: FCU state %s armed=%s -> %s armed=%s"
-                             % (_was[1], _was[0], self._state.mode, self._state.armed))
-                self._state.last_heartbeat_us = int(time.monotonic() * 1e6)
+                self._record_heartbeat(m)
             elif t == "EKF_STATUS_REPORT":
                 # the flags bit that matters here: EKF_OK / const pos mode.  Report what it says.
                 self._state.ekf_ok = bool(m.flags & mavutil.mavlink.EKF_POS_HORIZ_ABS) or \
@@ -165,6 +213,7 @@ class MavlinkBridge(Bridge):
                 # PHASE 3: keep the RAW flags too -- "which aiding source is alive" is exactly what a run whose
                 # EKF estimate diverges has to be read from, and the boolean above throws that away.
                 self._state.ekf_flags = int(getattr(m, "flags", 0))
+                self._state.last_ekf_us = int(time.monotonic() * 1e6)
             elif t == "GPS_RAW_INT":
                 self._state.gps_fix = m.fix_type
             elif t == "GLOBAL_POSITION_INT":
@@ -177,6 +226,7 @@ class MavlinkBridge(Bridge):
                 # landed_state is the FCU's answer to "am I on the ground?" -- the second guard in
                 # `do_user_takeoff` refuses when it says IN_AIR ("can't takeoff again")
                 self._state.landed_state = m.landed_state
+                self._state.last_landed_us = int(time.monotonic() * 1e6)
             elif t == "SERVO_OUTPUT_RAW":
                 # the motor outputs: a takeoff that is accepted but produces no climb looks identical
                 # to one that is never commanded, and this is what tells them apart
@@ -556,7 +606,7 @@ class MavlinkBridge(Bridge):
                 ax, ay, az = float(a_f[1]), float(a_f[0]), -float(a_f[2])
                 mask = POS_VEL_ACC_YAW_MASK
         self.mav.mav.set_position_target_local_ned_send(
-            0, self.mav.target_system, self.mav.target_component,
+            0, *self._target(),
             mavutil.mavlink.MAV_FRAME_LOCAL_NED, mask,
             x_ned, y_ned, z_ned, vx, vy, vz, ax, ay, az, yaw, 0.0)
         self._sent_positions += 1
@@ -622,13 +672,16 @@ class MavlinkBridge(Bridge):
         # spec's order w,x,y,z, vx,vy,vz, rates, then the two 21-element covariance lists, then
         # reset_counter, estimator_type, quality.  Passing the quaternion as four scalars raises
         # "takes from 16 to 20 positional arguments but 24 were given" (measured).
+        covariance = [0.0] * 21
+        if self.real_target_system is not None:
+            covariance[0] = math.nan
         self.mav.mav.odometry_send(
             int(t_us), mavutil.mavlink.MAV_FRAME_LOCAL_FRD, mavutil.mavlink.MAV_FRAME_BODY_FRD,
             float(p_ned[0]), float(p_ned[1]), float(p_ned[2]),
             [float(q_ned[0]), float(q_ned[1]), float(q_ned[2]), float(q_ned[3])],
             float(v_body_frd[0]), float(v_body_frd[1]), float(v_body_frd[2]),
             0.0, 0.0, 0.0,
-            [0.0] * 21, [0.0] * 21,
+            covariance, covariance,
             int(reset_counter), mavutil.mavlink.MAV_ESTIMATOR_TYPE_VISION, int(quality))
         self._sent_nav += 1
 

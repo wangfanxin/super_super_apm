@@ -27,7 +27,4 @@ if [[ $TRUTH_SRC = tap ]] && ! bash "$root/setup/patch_ardupilot_tap.sh" --check
     bash "$root/setup/patch_ardupilot_tap.sh" --build
 fi
 
-if [[ $WORLD_NAME = forest_hex12.yaml ]]; then
-    python3 "$root/scripts/check_frozen.py"
-fi
 exec bash "$root/scripts/run_until_healthy.sh" "${1:-sitl}" super lio "${2:-1}"

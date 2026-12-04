@@ -9,12 +9,12 @@ fi
 # 起 RViz 看这套栈的内部状态（复用的 lio_avoid 的看板思路，话题换成 SUPER 的）。
 #
 # 需要图形显示：WSL2 + WSLg 直接可用；老环境要自己起 X server 并 export DISPLAY。
-# 本仓库的 SITL 验收是**无头**跑的（scripts/run_and_score.sh），RViz 只用于人工看，
+# `make fly` 可在无图形环境运行，RViz 用于现场查看。
 # 所以它不属于自动化链路，也不会影响验收数字。
 #
 # 用法：
 #   bash scripts/run_rviz.sh          # 只看
-#   bash scripts/run_rviz.sh -d ...   # 换配置文件
+#   bash scripts/run_rviz.sh path/to/config.rviz
 set -uo pipefail
 ROOT=${DSH_ROOT}
 # PHASE 4: the single replay/debug entry point.  For a recorded sortie prefer
@@ -29,9 +29,9 @@ if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
 fi
 
 set +u
-source /opt/ros/humble/setup.bash
-source ${DSH_ROOT}/ws/install/setup.bash
-source ${WS_SUPER}/install/setup.bash
+source "${ROS_SETUP:?source ROS 2 first}"
+source "$LIO_WS/install/setup.bash"
+source "$WS_SUPER/install/setup.bash"
 set -u
 
 echo "== 当前话题（先确认 SITL 那套在跑）=="

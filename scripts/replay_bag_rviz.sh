@@ -39,7 +39,7 @@ esac
 
 . setup/env.sh
 set +u
-. /opt/ros/humble/setup.bash
+. "${ROS_SETUP:?source ROS 2 first}"
 . "$LIO_WS/install/setup.bash" 2>/dev/null
 . "$WS_SUPER/install/setup.bash" 2>/dev/null
 set -u

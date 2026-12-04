@@ -102,14 +102,8 @@ esac
 # -- the trajectory, the corner reference the metrics judge against, the geofence -- comes from the world
 # file through tools/world-info.py, so a reference cannot drift from what is flown (STATUS.md row 44).
 #
-# THE DEFAULT WORLD IS THE OWNER'S RANDOM FOREST (2026-10-17: "你柱子默认改成随机量拉满的方式").  It is
-# `worlds/rect68_random.yaml` -- 96 pillars of r 0.25 m on a 1 m lattice, each at a RANDOM position anywhere in
-# its cell (jitter = the whole half-cell, 0.250 m), the take-off area in the centre empty, the 9-waypoint two-lap
-# 6 x 8 m tour.  The generator is `scripts/make-random-forest.py`, so the field is a rule in this repository and
-# not a hand-edited list.  The frozen Mission A world (`worlds/pillars.yaml`) is one flag away and is still what
-# `frozen/mission_a.manifest` pins:  WORLD=worlds/pillars.yaml bash scripts/run-mission.sh <TAG>
-WORLD="${WORLD:-$SIM/worlds/rect68_random.yaml}"
-MISSION_PARM="${MISSION_PARM:-$ARD/params/phase_a_mission.parm}"
+WORLD="${WORLD:-$SIM/worlds/forest_hex20_dense.yaml}"
+MISSION_PARM="${MISSION_PARM:-$ARD/params/phase_a_mission_fast.parm}"
 [ -f "$WORLD" ] || { echo "no world file at $WORLD" >&2; exit 1; }
 # GEOFENCE_M may be overridden for a mission whose goal is ON the arena wall: the gate exists to catch a
 # runner, and the arena itself is already enforced by the planner's own arena check.
@@ -121,7 +115,13 @@ MISSION_PARM="${MISSION_PARM:-$ARD/params/phase_a_mission.parm}"
 # the bug -- it assigned GEOFENCE_M from $GEOFENCE_M *after* the eval -- and sortie F1 (20:36) printed
 # "geofence : 6.00 m" with GEOFENCE_M=6.35 in its environment, which is how the wrong order was caught.
 GEOFENCE_ENV="${GEOFENCE_M:-}"
-eval "$(python3 "$DSH_ROOT/scripts/world-info.py" --world "$WORLD" --shell)"
+world_info_args=(--world "$WORLD" --shell)
+if [ -n "${WAYPOINTS:-}" ]; then
+    world_info_args+=(--waypoints "$WAYPOINTS" --write-world "$OUT/world_used.yaml")
+fi
+world_vars=$(python3 "$DSH_ROOT/scripts/world-info.py" "${world_info_args[@]}") || exit 2
+eval "$world_vars"
+if [ -n "${WAYPOINTS:-}" ]; then WORLD="$OUT/world_used.yaml"; fi
 if [ -n "$GEOFENCE_ENV" ]; then GEOFENCE_M="$GEOFENCE_ENV"; fi
 FENCE_ARGS=(--geofence-m "$GEOFENCE_M")
 if [ -n "${GEOFENCE_BOUNDS:-}" ] && [ "${WORLD_FENCE:-0}" = 1 ]; then
@@ -246,7 +246,7 @@ fi
 # rectangle producer has no obstacle awareness at all, and on a field whose worst leg clears a pillar by 0.020 m
 # that is not a default worth shipping.  The frozen Mission A pair is one flag away and is what the tag pins:
 #     WORLD=worlds/pillars.yaml PLANNER=rectangle bash scripts/run-mission.sh <TAG>
-PLANNER="${PLANNER:-ego}"
+PLANNER="${PLANNER:-$BRIDGE/thin/planner_source_super.py}"
 PLANNER_TOPIC="${PLANNER_TOPIC:-/plan/cmd}"
 #: the limits ego's optimiser is told to respect, when the ego stack is started (see `EGO_STACK` below).
 #: They are SOFT quadratic penalties in that optimiser (`bspline_optimizer.cpp:1118-1149`), not constraints,
@@ -661,9 +661,11 @@ echo "   run dir   : $OUT"
 # PHASE 0 (round 24): every sortie carries a manifest -- git HEAD/dirty, the fsm_node binary hash, the
 # SUPER config hash in the module AND in both loader copies, world/calib/parm hashes, ArduPilot revision,
 # resolved paths and the launcher argv.  A sortie directory plus this file is the reproducibility unit.
-cp -- "$WORLD" "$OUT/world_used.yaml" || exit 2
+if [ "$WORLD" != "$OUT/world_used.yaml" ]; then
+    cp -- "$WORLD" "$OUT/world_used.yaml" || exit 2
+fi
 CFG_NAME="$(printf '%s' "${CMD_ARGS:-}" | sed -n 's/.*--super-config[ =]\([^ ]*\).*/\1/p')"
-CFG_NAME="${CFG_NAME:-super_planner_hex.yaml}"
+CFG_NAME="${CFG_NAME:-super_planner_sitl_2ms.yaml}"
 MANIFEST_ARGS=""
 [ -n "${ALT_PARM:-}" ] && MANIFEST_ARGS="$MANIFEST_ARGS --parm $ALT_PARM"
 [ -n "${EKF:-}" ] && MANIFEST_ARGS="$MANIFEST_ARGS --parm $EKF"
@@ -1243,6 +1245,9 @@ fi
 read -r -a planner_argv <<< "$PLANNER_ARGS"
 if [ "$PLANNER_FILE" = "$BRIDGE/thin/planner_source_super.py" ]; then
     planner_argv+=(--world "$WORLD")
+    if [ -n "${WAYPOINTS:-}" ]; then
+        planner_argv+=(--tour world --vertical-first-m "$TAKEOFF_ALT")
+    fi
     if [ "$NAV_SOURCE" = lio ]; then planner_argv+=(--calib-file "$CALIB_FILE"); fi
     if [ "$ALT_MODE" = baro ]; then planner_argv+=(--fcu-altitude); fi
 fi
@@ -1390,7 +1395,7 @@ fi
 echo
 echo "== the FCU's own log =="
 if [ -n "$BINFILE" ]; then
-    python3 "$DSH_ROOT/scripts/archive/harness/bin-triage.py" "$BINFILE" | tail -25
+    python3 "$DSH_ROOT/scripts/bin-triage.py" "$BINFILE" | tail -25
     cp "$BINFILE" "$OUT/flight.BIN" 2>/dev/null || true
 fi
 echo

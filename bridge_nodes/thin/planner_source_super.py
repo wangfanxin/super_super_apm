@@ -107,6 +107,9 @@ def main():
     parser.add_argument("--pass-by-m", type=float, default=0.34)
     parser.add_argument("--pass-by-long-m", type=float, default=0.55)
     parser.add_argument("--calib-file", type=Path)
+    parser.add_argument("--airborne-start", action="store_true",
+                        help="wait for the airborne trigger before issuing any command, and settle at the last goal")
+    parser.add_argument("--trigger-topic", default="/plan/trigger")
     parser.add_argument("--fcu-altitude", action="store_true",
                         help="use the flight controller's altitude for waypoint arrival")
     parser.add_argument("--super-config", default="super_planner_sitl_2ms.yaml")
@@ -137,6 +140,8 @@ def main():
         return 0
     if args.laps < 1 or args.flight_speed <= 0.0:
         parser.error("--laps and --flight-speed must be positive")
+    if args.airborne_start and (args.vertical_first_m is not None or args.calib_file is None):
+        parser.error("--airborne-start requires a calibration and a mission without a takeoff leg")
     if args.tour == "world":
         if args.world is None:
             parser.error("--world is required for a world mission")
@@ -160,7 +165,7 @@ def main():
             passage_velocities[i] = waypoint_velocity(route, i, args.corner_speed, args.flight_speed)
     print("MISSION_TARGETS " + json.dumps(route.tolist()), flush=True)
     last_start_xy = route[-2, :2] if len(route) > 1 else np.zeros(2)
-    final_pass = (args.pass_by_m > 0 and args.hold_s == 0.0
+    final_pass = (not args.airborne_start and args.pass_by_m > 0 and args.hold_s == 0.0
                   and np.any(np.abs(route[-1, :2] - last_start_xy) >= args.arrive_m / 10))
     print("MISSION_FINAL_MODE " + ("pass" if final_pass else "settle"), flush=True)
     print(f"calib L to W: {calib.summary()}", flush=True)
@@ -207,6 +212,7 @@ def main():
         pass_by_m=args.pass_by_m, pass_by_long_m=args.pass_by_long_m,
         final_arrive_m=args.final_arrive_m, scale_leg_timeout=True,
         final_settle_speed_mps=args.settle_speed, arrival_3d=True, final_pass_by=final_pass,
+        arm_above_m=-math.inf if args.airborne_start else 0.50,
         passage_velocities_w=passage_velocities,
     )
 
@@ -237,6 +243,8 @@ def main():
         return msg
 
     def on_ref(ref):
+        if args.airborne_start and not state["started"]:
+            return
         state["ref_at"], state["ref_n"] = time.monotonic(), state["ref_n"] + 1
         if pacer.done or pacer.failed or state["failure"] or (climb and pacer.i_leg == 0):
             return
@@ -283,7 +291,10 @@ def main():
         if not config.is_file():
             parser.error(f"SUPER config missing: {config}")
         executable = Path(get_package_prefix("super_planner")) / "lib/super_planner/fsm_node"
-        child = subprocess.Popen([str(executable), "--ros-args", "-p", f"config_name:={config.resolve()}"])
+        launch = [str(executable), "--ros-args", "-p", f"config_name:={config.resolve()}"]
+        if args.airborne_start:
+            launch += ["-p", "publish_map_updates:=true"]
+        child = subprocess.Popen(launch)
 
     def fail(reason):
         if state["failure"] is None:
@@ -295,7 +306,8 @@ def main():
         if child is not None and child.poll() is not None:
             fail(f"SUPER exited with return code {child.returncode}")
         if not state["started"]:
-            publish_hold()
+            if not args.airborne_start:
+                publish_hold()
             return
         if not pacer.failed and not pacer.done and not state["failure"]:
             if now - state["odom_at"] < 0.4 and state["position"] is not None:
@@ -319,7 +331,7 @@ def main():
                 elif now - state["odom_at"] > 1.0:
                     fail("LIO odometry stopped")
         if (pacer.done or pacer.failed or state["failure"] or (climb and pacer.i_leg == 0)
-                or now - state["ref_at"] > 0.25):
+                or (not args.airborne_start and now - state["ref_at"] > 0.25)):
             publish_hold()
 
     def status():
@@ -330,7 +342,8 @@ def main():
     if args.fcu_altitude:
         node.create_subscription(Odometry, "/fcu/odom", on_fcu_odom, odom_qos)
     node.create_subscription(Goal, args.super_cmd_topic, on_ref, odom_qos)
-    node.create_subscription(PoseStamped, "/plan/trigger", lambda _: state.update(started=True), wire_qos)
+    trigger_qos = QoSProfile(depth=1) if args.airborne_start else wire_qos
+    node.create_subscription(PoseStamped, args.trigger_topic, lambda _: state.update(started=True), trigger_qos)
     node.create_timer(0.02, tick)
     node.create_timer(2.0, status)
     try:

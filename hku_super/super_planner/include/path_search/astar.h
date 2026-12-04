@@ -76,6 +76,7 @@ namespace path_search {
     const int USE_INF_NEIGHBOR = (1 << 5);
     const int DONT_USE_INF_NEIGHBOR = (1 << 6);
     const int HORIZONTAL = (1 << 7);
+    const int PREFER_FORWARD = (1 << 8);
 
     class Astar {
 

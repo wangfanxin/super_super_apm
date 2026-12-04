@@ -12,7 +12,7 @@ Checks a world YAML for the things a delivery flight needs, WITHOUT flying:
      corner is reachable from the pad.
 
 USAGE
-    python3 scripts/check_map_delivery.py --world sim/worlds/corridor5x50.yaml
+    python3 scripts/check_map_delivery.py --world sim/worlds/corridor8x100.yaml
     python3 scripts/check_map_delivery.py --world sim/worlds/forest_hex12.yaml
 EXIT: 0 = delivery-clearance checks pass, 1 = a check failed (details printed).
 """

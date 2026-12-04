@@ -66,6 +66,23 @@ flowchart TB
 
 默认传感器外参为 `odom_robo=[0.05,0,0.10,0,45,0]`，45° 在传感器壳体到机体的关系中表达，LiDAR 到同一壳体内 IMU 保持单位外参。规划高度在 W 中固定 2.00 m，转换后与 LIO 和 EKF 共用标定基准。EKF 消息保留 LIO 源采样时刻；仿真机体跟踪和 EKF 输出预测器会形成短时差值。高度基准复核应同时看 LIO、FCU、真值，以及起飞、平飞和落地三个区间。 [LIO 参数](../slam/config/livox_360.yaml) · [桥接](../bridge_nodes/mavlink/bridge_node.py)
 
+## 真机的输入切换
+
+```mermaid
+flowchart LR
+  MID[MID-360 点云与 IMU] --> LIO[Super-LIO]
+  LYG[LYG 动捕刚体] --> Adapter[LYG ROS 适配器]
+  LIO -->|去畸变世界系点云| ROG[ROG-Map]
+  Adapter -->|静态标记障碍点云| ROG
+  LIO -->|机体里程计| Bridge[MAVLink 桥]
+  Adapter -->|机体里程计| Bridge
+  ROG --> SUPER[SUPER]
+  SUPER -->|PVA 和 yaw| Bridge
+  Bridge -->|ExternalNav 及授权任务指令| APM[ArduPilot]
+```
+
+每次启动选择一套传感器。真实 LIO 使用重力对齐，关闭仿真地板约束。LYG 用刚体高度及已登记的障碍几何。两者各有场地标定，飞控模式与起降由飞手控制。 [真机启动与标定](HARDWARE.md)
+
 ## 地图、过点和净空
 
 | 项 | 当前参数与用途 |

@@ -65,7 +65,7 @@ def main():
     env = {k: os.environ.get(k) for k in
            ("DSH_ROOT", "SUPER_PLANNER_ROOT", "SLAM_ROOT", "SIM_ROOT", "ARDUPILOT_DIR",
             "WS_SUPER", "LIO_WS", "ARDUPILOT_ROOT", "LIO_LOGS", "CALIB_FILE", "MID360_PATTERN",
-            "PLANNER", "SUPER_CONFIG", "WORLD_NAME", "LAPS", "Z_M", "BRIDGE_FIELDS",
+            "PLANNER", "SUPER_CONFIG", "WORLD_NAME", "WAYPOINTS", "LAPS", "Z_M", "BRIDGE_FIELDS",
             "NAV_LEAD_S", "NAV_GATE_MPS", "NAV_SKIP_MAX", "LIDAR_POINTS", "GEOFENCE_M",
             "TRUTH_SRC", "TAP_FANOUT_DECIMATE", "SUPER_SITL_TILT_LEAD_S",
             "PASS_BY_M", "PASS_BY_LONG_M", "PRE_GOAL_M", "ARRIVE_M", "FINAL_ARRIVE_M",
@@ -76,15 +76,9 @@ def main():
             "GOAL_PVA", "CORNER_MODE", "CORNER_SPEED", "CORNER_SPEED_LIST", "SETTLE_S",
             "SETTLE_SPEED", "HOLD_S", "WARMUP_SECS", "EXTRA_PARMS")}
 
-    # the planner binary actually run (the built fsm_node), and every loader copy of the config
+    # the planner binary actually run (the built fsm_node), and the config it reads
     fsm = os.path.join(env.get("WS_SUPER") or "", "install/super_planner/lib/super_planner/fsm_node")
     lio = os.path.join(env.get("LIO_WS") or "", "install/super_lio/lib/super_lio/super_lio_node")
-    loader_cfg = []
-    for base in (env.get("SUPER_PLANNER_ROOT") or "", env.get("WS_SUPER") or ""):
-        if not base:
-            continue
-        p = os.path.join(base, "super_planner", "config", os.path.basename(args.config or ""))
-        loader_cfg.append({"path": p, "sha256": sha256(p)})
     cfg_src = args.config
     if cfg_src and not os.path.isabs(cfg_src) and env.get("SUPER_PLANNER_ROOT"):
         cand = os.path.join(env["SUPER_PLANNER_ROOT"], "config", cfg_src)
@@ -109,8 +103,7 @@ def main():
         "repo": {"path": root, **git_rev(root)},
         "paths": {k: v for k, v in env.items()},
         "planner": {"fsm_node": fsm, "fsm_node_sha256": sha256(fsm),
-                    "config_src": cfg_src, "config_sha256": sha256(cfg_record),
-                    "config_loader_copies": loader_cfg},
+                    "config_src": cfg_src, "config_sha256": sha256(cfg_record)},
         "lio": {"node": lio, "sha256": sha256(lio)},
         "world": {"path": args.world, "sha256": sha256(args.world)},
         "calib": {"path": args.calib, "sha256": sha256(args.calib)},

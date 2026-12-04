@@ -34,7 +34,7 @@ THE CLAIMS, and where each number comes from:
 
 Usage:
   accept.py --run <LIO_LOGS>/missionA-<tag> \
-            --world .../worlds/square15_forest.yaml [--alt 2.0] [--json out.json]
+            --world .../worlds/forest_hex20_dense.yaml [--alt 2.0] [--json out.json]
 """
 import argparse
 import json

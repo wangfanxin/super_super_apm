@@ -133,9 +133,9 @@ install(DIRECTORY include/
 # install the launch file
 install(DIRECTORY
         launch
-        config
         DESTINATION share/${PROJECT_NAME}/
 )
 
+install(FILES ../config/super_planner_sitl_2ms.yaml DESTINATION share/${PROJECT_NAME}/config)
 
 ament_package()

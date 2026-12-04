@@ -431,6 +431,9 @@ namespace path_search {
         }
 
         const bool check_body = md_.horizontal && check_horizontal_body_;
+        const bool prefer_forward = check_body && (flag & PREFER_FORWARD);
+        const Vec3f goal_span = local_end_pt - local_start_pt;
+        const Vec3f forward = goal_span / std::max(goal_span.norm(), 1e-6);
         Vec3i fine_origin = Vec3i::Zero();
         int fine_cells_per_step = 1;
         vec_Vec3i node_cells;
@@ -680,9 +683,13 @@ namespace path_search {
                         const double step = std::sqrt(dx * dx + dy * dy + dz * dz);
                         const double proximity = check_body
                             ? 0.5 * (proximityCost(current->id_g) + proximityCost(neighborIdx)) : 0.0;
+                        // A restart after braking favors the forward side of a post.
+                        // Reverse edges stay available when the observed gap requires them.
+                        const double retreat = prefer_forward
+                            ? std::max(0.0, -Vec3f(dx, dy, dz).dot(forward)) : 0.0;
                         const double heu = getHeu(neighborPtr, endPtr, cfg_.heu_type);
                         const double path_cost = current->total_score - current->distance_to_goal;
-                        const double score = path_cost + step * (1.0 + proximity) + heu;
+                        const double score = path_cost + step * (1.0 + proximity) + 2.0 * retreat + heu;
                         if (!flag_explored || score < neighborPtr->total_score) {
                             neighborPtr->state = GridNode::OPENSET;
                             neighborPtr->father_ptr = current;

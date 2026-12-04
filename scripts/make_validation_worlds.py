@@ -382,8 +382,6 @@ def main():
     names = (*WORLD_NAMES, STRAIGHT_FEATURES_WORLD, *AVOIDANCE_LAYOUTS, *DENSE_LAYOUTS)
     parser.add_argument("--world", action="append", choices=names)
     parser.add_argument("--seed", type=int, help="生成新的森林地图，保留原地图文件名")
-    parser.add_argument("--narrow-pillars", action="store_true",
-                        help="沿用历史 _narrow 文件名，截面使用当前密林规格")
     parser.add_argument("--max-attempts", type=int, default=256, help="旧版 _avoid 地图的最大重试次数")
     args = parser.parse_args()
     if args.seed is not None and args.seed < 0:
@@ -394,8 +392,6 @@ def main():
     selected = args.world or (names if args.seed is None else DENSE_LAYOUTS)
     if args.seed is not None and any(name not in (*AVOIDANCE_LAYOUTS, *DENSE_LAYOUTS) for name in selected):
         parser.error("--seed requires an avoidance world")
-    if args.narrow_pillars and any(name not in DENSE_LAYOUTS for name in selected):
-        parser.error("--narrow-pillars requires explicit dense worlds")
     try:
         outputs = [
             (name, build_world(template, name)) if args.seed is None else
@@ -407,8 +403,6 @@ def main():
         parser.exit(1, f"{error}\n")
     args.output_dir.mkdir(parents=True, exist_ok=True)
     for name, world in outputs:
-        if args.narrow_pillars:
-            name = f"{Path(name).stem}_narrow.yaml"
         path = args.output_dir / name
         path.write_text(render_world(world), encoding="utf-8", newline="\n")
         print(f"{path}: {len(world['pillars'])} pillars, resolved seed {world['v2']['seed']}")

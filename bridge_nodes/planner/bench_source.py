@@ -12,7 +12,7 @@ control chain (84 setpoints -> ArduPilot GUIDED -> airframe) can be measured on 
     final    return to (0, 0, Z), hold, trajectory_flag = COMPLETED -> the supervisor lands
 
 Everything is published in L on /plan/cmd as PositionCommand at --cmd-rate, and the L->W/W->L conversion uses
-the SAME calib file as the bridge.  The world is the open bench world (bench_low.yaml / bench_ring.yaml), so
+the SAME calib file as the bridge.  The world is the open bench world (bench_open.yaml), so
 nothing except the aircraft is in the loop.
 """
 from __future__ import annotations

@@ -91,18 +91,30 @@ namespace super_planner {
 
         Trajectory findClearBrake(const rog_map::ROGMap &map, const Config &cfg,
                                   const StatePVAJ &state) {
-            double duration = minimumBrakeTime(cfg, state.col(1).norm());
-            for (int attempt = 0; attempt < 8; ++attempt, duration *= 1.25) {
+            const Vec3f velocity = state.col(1);
+            const double speed_squared = velocity.squaredNorm();
+            const double acceleration_dot_velocity = state.col(2).dot(velocity);
+            // At normalized time u, the brake's speed projected on its initial
+            // velocity is (1-u)^2 times a linear function. At u=1 its factor
+            // is 3*|v|^2 + T*a.dot(v). A longer brake would move backwards.
+            const double max_duration = acceleration_dot_velocity < 0.0
+                ? -3.0 * speed_squared / acceleration_dot_velocity
+                : std::numeric_limits<double>::infinity();
+            double duration = std::min(minimumBrakeTime(cfg, std::sqrt(speed_squared)), max_duration);
+            for (int attempt = 0; attempt < 8 && duration >= cfg.sample_traj_dt; ++attempt) {
                 Trajectory trial = brakingTrajectory(state, duration);
                 const double jerk = std::max(trial.getJer(0.0).norm(), trial.getJer(duration).norm());
-                if (trial.getMaxAccRate() > cfg.exp_traj_cfg.max_acc + 1e-6 ||
-                    jerk > cfg.exp_traj_cfg.max_jerk + 1e-6) {
-                    continue;
+                if (trial.getMaxAccRate() <= cfg.exp_traj_cfg.max_acc + 1e-6 &&
+                    jerk <= cfg.exp_traj_cfg.max_jerk + 1e-6) {
+                    if (!std::isfinite(firstBlockedBodySample(map, cfg, trial, 0.0, duration))) {
+                        return trial;
+                    }
+                    break;
                 }
-                if (!std::isfinite(firstBlockedBodySample(map, cfg, trial, 0.0, duration))) {
-                    return trial;
+                if (duration >= max_duration) {
+                    break;
                 }
-                break;
+                duration = std::min(1.25 * duration, max_duration);
             }
             return {};
         }
@@ -152,41 +164,47 @@ namespace super_planner {
             return bound;
         }
 
+        Trajectory findClearGuideBrake(const rog_map::ROGMap &map, const Config &cfg,
+                                       const Trajectory &path, double elapsed, double blocked,
+                                       double jerk_limit) {
+            // A guide brake of duration T only consumes T/2 of the old path.
+            const double available = std::min(path.getTotalDuration(), blocked) - elapsed;
+            const double nominal = minimumBrakeTime(cfg, path.getVel(elapsed).norm());
+            Trajectory stop;
+            double best_jerk = std::numeric_limits<double>::infinity();
+            for (double t = std::min(2.0 * (available - cfg.sample_traj_dt), 3.0 * nominal);
+                 t >= 0.15; t *= 0.80) {
+                auto trial = brakeOnGuide(path, elapsed, t);
+                const double jerk = maxBrakeJerk(trial);
+                if (jerk > jerk_limit + 1e-6 || trial.getMaxAccRate() > cfg.exp_traj_cfg.max_acc + 1e-6 ||
+                    std::isfinite(firstBlockedBodySample(map, cfg, trial, 0.0, t))) {
+                    continue;
+                }
+                if (jerk <= cfg.exp_traj_cfg.max_jerk + 1e-6) {
+                    return trial;
+                }
+                if (jerk < best_jerk) {
+                    best_jerk = jerk;
+                    stop = std::move(trial);
+                }
+            }
+            return stop;
+        }
+
         Trajectory recoveryBrake(const rog_map::ROGMap &map, const Config &cfg,
                                  const Trajectory &path, double elapsed, double blocked,
                                  bool &clear) {
             const StatePVAJ state = path.getState(elapsed);
             auto stop = findClearBrake(map, cfg, state);
+            if (stop.empty()) {
+                // A late observation may need emergency jerk to stop within the clear corridor.
+                stop = findClearGuideBrake(map, cfg, path, elapsed, blocked, cfg.emergency_max_jerk);
+            }
             clear = !stop.empty();
             if (clear) {
                 return stop;
             }
-            // A guide brake of duration T only consumes T/2 of the old path.
-            const double available = std::min(path.getTotalDuration(), blocked) - elapsed;
             const double nominal = minimumBrakeTime(cfg, state.col(1).norm());
-            double best_jerk = std::numeric_limits<double>::infinity();
-            for (double t = std::min(2.0 * (available - cfg.sample_traj_dt), 3.0 * nominal);
-                 t >= 0.15; t *= 0.80) {
-                auto trial = brakeOnGuide(path, elapsed, t);
-                if (trial.getMaxAccRate() > cfg.exp_traj_cfg.max_acc + 1e-6 ||
-                    std::isfinite(firstBlockedBodySample(map, cfg, trial, 0.0, t))) {
-                    continue;
-                }
-                const double jerk = maxBrakeJerk(trial);
-                if (jerk <= cfg.emergency_max_jerk && jerk < best_jerk) {
-                    clear = true;
-                    best_jerk = jerk;
-                    stop = std::move(trial);
-                }
-                if (jerk <= cfg.exp_traj_cfg.max_jerk + 1e-6) {
-                    return stop;
-                }
-            }
-            if (clear) {
-                // Late observation: keep a geometrically verified stop under
-                // the acceleration limit even if it needs emergency jerk.
-                return stop;
-            }
             // With no viable curved prefix, use the shortest clear tangent
             // stop within the acceleration envelope. Never extend a blocked
             // stopping path in an attempt to postpone a predicted impact.
@@ -500,6 +518,14 @@ namespace super_planner {
             return recover(FAILED);
         }
 
+        // A recovery stop has no corridor. When its remaining path is clear,
+        // let the braking acceleration settle before splicing a new route.
+        // If the stop becomes blocked, search from the splice without retaining its guide.
+        const bool recovering = cfg_.traj_clearance_check_mode >= 2 && last_exp_traj_info_.getSFCSize() == 0;
+        if (recovering && !std::isfinite(blocked) && old_duration - elapsed > cfg_.replan_forward_dt) {
+            return NO_NEED;
+        }
+
         // Finish a clear, imminent passage on the committed trajectory. An
         // unrelated re-optimization here can replace the last turn by a loop.
         // Use the checked stop duration as the approach window and recheck the
@@ -525,7 +551,7 @@ namespace super_planner {
         /// 1) Replan EXP traj
         ExpTraj exp_traj_info;
         TimeConsuming t_exp("t_exp", false);
-        RET_CODE exp_ret_code = generateExpTraj(last_exp_traj_info_, exp_traj_info, std::isfinite(blocked));
+        RET_CODE exp_ret_code = generateExpTraj(last_exp_traj_info_, exp_traj_info, recovering || std::isfinite(blocked));
         time_consuming_[GENERATE_EXP_TRAJ] = t_exp.stop();
 
         if (exp_ret_code == FAILED) {
@@ -1728,6 +1754,9 @@ namespace super_planner {
                         break;
                     }
                     Trajectory brake = findClearBrake(*map_ptr_, cfg_, out_traj.getState(cut));
+                    if (brake.empty()) {
+                        brake = findClearGuideBrake(*map_ptr_, cfg_, out_traj, cut, t, cfg_.exp_traj_cfg.max_jerk);
+                    }
                     if (brake.empty() || (brake.getPos(brake.getTotalDuration()) - gi_.goal_p).norm()
                         >= start_distance - 2.0 * cfg_.resolution) {
                         continue;
@@ -2141,6 +2170,8 @@ namespace super_planner {
         // 1) check and shift pts
         // 		For start point, must be collision free
         const int plane = cfg_.fixed_goal_altitude ? HORIZONTAL : 0;
+        const bool after_brake = plane && !cmd_traj_info_.empty() && last_exp_traj_info_.getSFCSize() == 0;
+        const int search_flags = plane | (after_brake ? PREFER_FORWARD : 0);
         rog_map::GridType start_type;
         start_type = map_ptr_->getGridType(start_pt);
         /// If the start_pt is obstacle in prob map, just shift it to the nearest free point.
@@ -2287,7 +2318,7 @@ namespace super_planner {
 
         int flag = ON_INF_MAP | (cfg_.frontend_in_known_free ? UNKNOWN_AS_OCCUPIED : UNKNOWN_AS_FREE) | DONT_USE_INF_NEIGHBOR;
 
-        RET_CODE ret_code = astar_ptr_->pointToPointPathSearch(temp_start_point, local_goal, flag | plane, searching_horizon,
+        RET_CODE ret_code = astar_ptr_->pointToPointPathSearch(temp_start_point, local_goal, flag | search_flags, searching_horizon,
                                                                path, cfg_.astar_time_limit);
 
         if(ret_code == INIT_ERROR){
@@ -2301,7 +2332,7 @@ namespace super_planner {
                    USE_INF_NEIGHBOR;
             fmt::print(fg(fmt::color::indian_red) | fmt::emphasis::bold,
                        " -- [Astar] Path search failed on inf map, try again on prob map.\n");
-            ret_code = astar_ptr_->pointToPointPathSearch(temp_start_point, local_goal, flag | plane, searching_horizon,
+            ret_code = astar_ptr_->pointToPointPathSearch(temp_start_point, local_goal, flag | search_flags, searching_horizon,
                                                           path, cfg_.astar_time_limit);
             if (ret_code == SUCCESS || ret_code == REACH_HORIZON || ret_code == REACH_GOAL) {
                 fmt::print(fg(fmt::color::lime_green) | fmt::emphasis::bold,
@@ -2317,11 +2348,11 @@ namespace super_planner {
         if (ret_code != REACH_HORIZON && ret_code != REACH_GOAL && ret_code != SUCCESS
                 && cfg_.frontend_in_known_free) {
             flag = ON_INF_MAP | UNKNOWN_AS_FREE | DONT_USE_INF_NEIGHBOR;
-            ret_code = astar_ptr_->pointToPointPathSearch(temp_start_point, local_goal, flag | plane,
+            ret_code = astar_ptr_->pointToPointPathSearch(temp_start_point, local_goal, flag | search_flags,
                                                           searching_horizon, path, cfg_.astar_time_limit);
             if (ret_code != REACH_HORIZON && ret_code != REACH_GOAL && ret_code != SUCCESS) {
                 flag = ON_PROB_MAP | UNKNOWN_AS_FREE | USE_INF_NEIGHBOR;
-                ret_code = astar_ptr_->pointToPointPathSearch(temp_start_point, local_goal, flag | plane,
+                ret_code = astar_ptr_->pointToPointPathSearch(temp_start_point, local_goal, flag | search_flags,
                                                               searching_horizon, path, cfg_.astar_time_limit);
             }
             if (ret_code == REACH_HORIZON || ret_code == REACH_GOAL || ret_code == SUCCESS) {

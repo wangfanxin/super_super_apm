@@ -98,7 +98,7 @@ namespace rog_map {
         void writeMapInfoToLog(std::ofstream &log_file);
 
         void updateProbMap(const PointCloud &cloud, const Pose &pose);
-        void updateProbMap(const PointCloud &cloud, const Pose &pose, const Vec3f &ray_origin);
+        bool updateProbMap(const PointCloud &cloud, const Pose &pose, const Vec3f &ray_origin);
 
     protected:
         rog_map::Config cfg_;

@@ -327,7 +327,7 @@ void ProbMap::updateProbMap(const PointCloud& cloud, const Pose& pose) {
     updateProbMap(cloud, pose, pose.first);
 }
 
-void ProbMap::updateProbMap(const PointCloud& cloud, const Pose& pose, const Vec3f& ray_origin) {
+bool ProbMap::updateProbMap(const PointCloud& cloud, const Pose& pose, const Vec3f& ray_origin) {
     TimeConsuming tc("updateMap", false);
     const Vec3f& pos = pose.first;
     time_consuming_[4] = cloud.size();
@@ -335,18 +335,18 @@ void ProbMap::updateProbMap(const PointCloud& cloud, const Pose& pose, const Vec
         std::cout << YELLOW << " -- [ROGMapCore] cur_pose out of map range, reset the map." << RESET << std::endl;
         std::cout << YELLOW << " -- [ROGMapCore] Sliding to map center at: " << pos.transpose() << RESET << std::endl;
         slideAllMap(pos);
-        return;
+        return false;
     }
 
     if (pos.z() > cfg_.virtual_ceil_height) {
         std::cout << YELLOW << " -- [ROGMapCore] Odom above virtual ceil, please check map parameter -- ." << RESET
             << std::endl;
-        return;
+        return false;
     }
     else if (pos.z() < cfg_.virtual_ground_height) {
         std::cout << YELLOW << " -- [ROGMapCore] Odom below virtual ground, please check map parameter -- ." << RESET
             << std::endl;
-        return;
+        return false;
     }
 
     if (raycast_data_.batch_update_counter == 0 &&
@@ -361,9 +361,11 @@ void ProbMap::updateProbMap(const PointCloud& cloud, const Pose& pose, const Vec
     raycastProcess(cloud, ray_origin);
     time_consuming_[1] = t_raycast.stop();
     raycast_data_.batch_update_counter++;
+    bool observed = false;
     if (raycast_data_.batch_update_counter >= cfg_.batch_update_size) {
         raycast_data_.batch_update_counter = 0;
         time_consuming_[5] = raycast_data_.update_cache_id_g.size();
+        observed = !raycast_data_.update_cache_id_g.empty();
         TimeConsuming t_update("update", false);
         probabilisticMapFromCache();
         time_consuming_[2] = t_update.stop();
@@ -394,6 +396,7 @@ void ProbMap::updateProbMap(const PointCloud& cloud, const Pose& pose, const Vec
             }
         }
     }
+    return observed;
 }
 
 GridType ProbMap::getGridType(Vec3i& id_g) const {
@@ -846,14 +849,15 @@ void ProbMap::updateLocalBox(const Vec3f& cur_odom) {
     // The local map should follow current map center.
     std::lock_guard<std::mutex> lck(raycast_data_.raycast_range_mtx);
 
+    if (!cfg_.raycasting_en) {
+        raycast_data_.local_update_box_min = local_map_bound_min_d_;
+        raycast_data_.local_update_box_max = local_map_bound_max_d_;
+        return;
+    }
     Vec3i cur_odom_i;
     posToGlobalIndex(cur_odom, cur_odom_i);
-    Vec3i local_updatebox_min_i, local_updatebox_max_i;
-
-    if (cfg_.raycasting_en) {
-        local_updatebox_max_i = cur_odom_i + cfg_.half_local_update_box_i;
-        local_updatebox_min_i = cur_odom_i - cfg_.half_local_update_box_i;
-    }
+    const Vec3i local_updatebox_min_i = cur_odom_i - cfg_.half_local_update_box_i;
+    const Vec3i local_updatebox_max_i = cur_odom_i + cfg_.half_local_update_box_i;
 
     globalIndexToPos(local_updatebox_min_i, raycast_data_.local_update_box_min);
     globalIndexToPos(local_updatebox_max_i, raycast_data_.local_update_box_max);

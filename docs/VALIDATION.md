@@ -17,7 +17,7 @@ make fly WORLD=forest_rect14x10_dense.yaml TAG=rect-check
 LEG_TIMEOUT_S=105 TIMEOUT_S=240 make fly WORLD=corridor8x100_dense.yaml TAG=line-check
 ```
 
-`make demo` 在默认六边形上依次飞两趟，`make fly` 飞一趟。构建完成后重跑 `make check`，让 rosbag2 到 CSV 的无飞行探针使用已安装的 ROS 消息和工作区。静态检查会核对冻结输入、任务几何和已构建 SUPER 使用的补丁。SITL 评分另查无中止、有 LIO 与实发参考、飞行段实时因子在 **0.98–1.02** 内、LiDAR 计划扫描记录完整、单帧最长 **100 ms**、跳帧至多 **20**。落地和几何均合格才算任务通过。
+`make demo` 在默认六边形上依次飞两趟，`make fly` 飞一趟。构建完成后重跑 `make check`，让 rosbag2 到 CSV 的无飞行探针使用已安装的 ROS 消息和工作区。静态检查核对当前发布地图的几何、可重建性及规划器参数和源码。SITL 评分另查无中止、有 LIO 与实发参考、飞行段实时因子在 **0.98–1.02** 内、LiDAR 计划扫描记录完整、单帧最长 **100 ms**、跳帧至多 **20**。落地和几何均合格才算任务通过。
 
 ## 地图与柱体
 
@@ -26,7 +26,6 @@ LEG_TIMEOUT_S=105 TIMEOUT_S=240 make fly WORLD=corridor8x100_dense.yaml TAG=line
 | `forest_hex20_dense.yaml` | 10 m 半径六边形，从中心入环，绕一圈 | 513 |
 | `forest_rect14x10_dense.yaml` | 14 m × 10 m 矩形密柱 | 531 |
 | `corridor8x100_dense.yaml` | 8 m 宽、100 m 航段的密柱直道 | 824 |
-| `corridor8x100_dense_narrow.yaml` | 同一张密柱直道的兼容名称 | 824 |
 | `corridor8x100_features.yaml` | 中心开放、侧面有分段柱的直道对照 | 191 |
 | `corridor8x100.yaml` | 同柱位的开放直道对照 | 191 |
 
@@ -37,7 +36,7 @@ python3 scripts/make_validation_worlds.py --world forest_hex20_dense.yaml --seed
 make fly WORLD=forest_hex20_dense_seed42.yaml TAG=hex-seed42
 ```
 
-显式指定 `--seed` 会另存 `_seed42.yaml` 等文件。省略种子按发布配置生成，已有同名文件会被改写。新密图种子需要另验，冻结地图 `forest_hex12.yaml` 是旧配置对照。
+显式指定 `--seed` 会另存 `_seed42.yaml` 等文件。省略种子按发布配置生成，已有同名文件会被改写。新密图种子需要另验，`forest_hex12.yaml` 为地图生成器提供几何模板。
 
 ## 评分与图册
 
@@ -75,3 +74,21 @@ python3 scripts/plot_sitl.py --run "$run" --world "$run/world_used.yaml"
 独立克隆部署另在 WSL2/Jazzy 下从源码构建两个 ROS 工作区和 ArduPilot SITL，依赖源使用相同锁定提交的本地缓存。首次默认飞行到达 6/8 航点，SUPER 在第 7 点前持续拒绝无法验证安全停车尾段的候选，任务超时后结束并降落，全程零接触。以相同地图、标定、机体和规划配置重飞后到达 8/8、零接触，最小真值净空 **+2.57 cm**。这个回合表明部署可运行，也记录了地图更新与重规划仍可能影响单趟完成率。
 
 100 m 两趟是缩柱后的最近实测，使用角点修复前的软件。两趟均到终点并完成着陆。Tap 和 DataFlash 都记录了接触，该地图的零接触验收尚未通过。矩形和新随机种子也需各自飞行验收。历史图册可从旧提交查找，当前飞行图和原始录制由本地重跑生成。
+
+## 真机适配与工程清理后的仿真回归
+
+| 标签 | 输入 | 航点 | 最小真值净空 | Tap／DataFlash 接触样本 |
+| --- | --- | ---: | ---: | ---: |
+| `real-deploy-sitl` | 默认密柱六边形 | 8/8 | −0.31 cm | 44／15 |
+| `dual-deploy-clean` | 清理后同配置复飞 | 8/8 | +2.43 cm | 0／0 |
+| `custom-waypoints` | 同图，另传两个自定义航点，计入起飞点 | 3/3 | +62.37 cm | 0／0 |
+
+自定义航点趟次同时核对了发布的规划目标、评分目标与原地图几何，按实际使用的 `world_used.yaml` 出图。 [航点文件用法](../README.md#5-自定义航点)
+
+### 六边形接触与折返复盘
+
+`real-deploy-sitl` 在起飞指令后 10.11 s 从柱心 `(E 7.214, N 0.416)` 的北侧经过。同刻下发参考的真值几何净空为 34.8 mm，实飞最小净空为 −3.1 mm。使用 DataFlash `SIM2`、`XKF1` 和 `PSC` 沿柱面外法向比较，机内位置目标与飞控估计的差约 23.3 mm，飞控估计相对真值的差约 6.4 mm。实测主要差异来自飞控横向跟踪，使用真值高度重算参考净空约 35.6 mm。
+
+`dual-deploy-clean` 从该柱南侧经过，对它的最小净空为 115.6 mm。该趟第 2 段有一条在停车前出现反向速度的四次制动多项式，第 8 段的应急制动在停车前约 0.13 s 被重规划拼接，回退由随后下发的新轨迹产生。当前代码按解析条件限制直线制动时长，并在需要时沿已验净空的曲线制动。已提交的应急停车路径仍有净空时，接近停车再开始下一条轨迹。制动恢复时，A* 从拼接位置重新搜索，对回退加代价并保留回退可行解。正常巡航沿用原搜索代价。 [SUPER 制动与重规划](../hku_super/super_planner/src/super_core/super_planner.cpp) · [A* 代价](../hku_super/super_planner/src/super_core/astar.cpp)
+
+`brake-restart` 使用原密柱六边形、2 m/s 档和 0.10 m 地图膨胀。8/8 航点，Tap 和 DataFlash 均为零接触，最小净空 2.08 cm。按航段方向比较真值和下发轨迹，原图第 2、8 段的两处回退均未在这趟复现。第 7 段仍有一次约 0.23 m 的实飞回退，同一事件的参考回退约 0.12 m。

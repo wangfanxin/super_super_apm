@@ -32,7 +32,7 @@ after the flag turns COMPLETED the forwarded point is a single coordinate with |
 THE POSE IT USES for arrival/dwell is the same state the planner is fed (`/ego/odom_fcu`, the FCU's own estimate
 in L) -- the owner's call: the mission must not be sequenced on a different estimate from the one it plans on.
 
-usage: ego_contract_shim.py --world worlds/diagonal.yaml --calib-file _stage/calib.json \
+usage: ego_contract_shim.py --world path/to/world.yaml --calib-file calib/calib.json \
                             --odom-topic /ego/odom_fcu [--hold-s 5.0] [--arrive-m 0.30] [--trace-csv PATH]
        ego_contract_shim.py --selftest
 """
@@ -1077,8 +1077,7 @@ def _parser() -> "argparse.ArgumentParser":
     the selftest never built the banner.  The next Plan X bench caught it only because it ran a control arm."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
-    ap.add_argument("--world", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
-                                                    "worlds", "diagonal.yaml"))
+    ap.add_argument("--world", help="Explicit world file for the legacy EGO planner")
     ap.add_argument("--calib-file", default=_P.CALIB)
     ap.add_argument("--z", type=float, default=2.0)
     ap.add_argument("--hold-s", type=float, default=5.0)
@@ -1192,9 +1191,12 @@ def _print_tour_source_banner(tour_source: str, goal_topic: str, goal_resend_s: 
 
 
 def main() -> int:
-    args = _parser().parse_args()
+    parser = _parser()
+    args = parser.parse_args()
     if args.selftest:
         return _selftest()
+    if args.world is None:
+        parser.error("--world is required")
 
     import json                                                                  # noqa: E402
     import rclpy                                                                 # noqa: E402

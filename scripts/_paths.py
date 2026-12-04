@@ -105,7 +105,7 @@ def world(name: str = "forest_hex12.yaml") -> str:
     return os.path.join(WORLDS, name)
 
 
-def config(name: str = "super_planner_hex.yaml") -> str:
+def config(name: str = "super_planner_sitl_2ms.yaml") -> str:
     return os.path.join(CONFIG, name)
 
 

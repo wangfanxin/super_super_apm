@@ -6,35 +6,7 @@ if [ -z "${DSH_ROOT:-}" ]; then
   [ -f "$_dsh/setup/env.sh" ] && . "$_dsh/setup/env.sh"
 fi
 # -----------------------------------------------------------------------------
-# Fly the SUPER mission and judge it by the RIGHT evidence.
-#
-# Why this file was rewritten (all four were my defects, each one enough to kill the sortie):
-#
-#  1. GEOFENCE_M was 6.60.  supervisor.py:275 aborts on |truth x| or |truth y| > geofence_m, and the
-#     mission is a 15 m square, i.e. |x|,|y| reach 7.5.  Flight kg-02 died on exactly this
-#     ("ABORT: geofence: truth at [+2.46 +5.01]") and no future sortie could have survived it.
-#
-#  2. WORLD was worlds/pillars.yaml -- a 10 x 10 m arena with its mission square placed inside a
-#     CLEAR RECTANGLE.  A 15 m square does not even fit in it, and it contains nothing to avoid.
-#     Now: worlds/square15_forest.yaml, generated and audited by scripts/make_square15_world.py
-#     (4 of 4 legs provably blocked, every corner reachable on the planner's own inflated grid).
-#
-#  3. The thin layer got NO --calib-file.  run-mission.sh only adds it to the *bridge*'s argv
-#     (line 182); for a path planner it passes ${CMD_ARGS} verbatim (line 415).  So the bridge
-#     converted L->W with the MEASURED (-0.8, -4.1, +115.6) mm while my planner used its PREDICTED
-#     fallback (0, +50, +100) mm -- a 54 mm y error wired straight into every goal.  Measured in
-#     missionA-sup-03: traj.log line 1 says "NO --calib-file -> ... predicted fallback" while the
-#     supervisor prints "the bridge converts with ... t = [-0.0008 -0.0041 +0.1156]".
-#
-#  4. WP_SPD was 2.0 (phase_a_mission_fast.parm).  mode_guided.cpp's shaper takes its horizontal
-#     speed limit from WP_SPD, so >= 4 m/s was IMPOSSIBLE no matter what SUPER planned.  Fixed with
-#     EXTRA_PARM=params/guided_limits_fast.parm -- the arm that repository already flew and
-#     measured (C2 +0.038/+0.016 m, 0.00 % of samples inside a body, docs/.../guided_limits_fast).
-#     run-mission.sh appends EXTRA_PARM LAST in --defaults, and ArduPilot takes the last value.
-#
-# The health gate now asserts what actually has to be true for the numbers to mean anything:
-# LIO alive, setpoints on the wire, SUPER's own reference present (not just my hold fallback),
-# no supervisor abort, and the host gate (rtf 0.98-1.02).  A sortie that passes all five is gradeable.
+# Run and score the SUPER SITL mission.
 set -u
 PREFIX=${1:-h}
 WHAT=${2:-super}
@@ -42,66 +14,20 @@ ARM=${3:-lio}
 ATTEMPTS=${4:-4}
 TAKEOFF_M=${TAKEOFF_M:-0.2}
 CALIB=$CALIB_FILE
-
-# ---- PROFILE: which configuration to fly ------------------------------------------------
-# `repro` exists because "the SUPER layer does not fly" and "this harness's flight
-# configuration does not fly" were being confused with each other.  `missionA-supertest-01`
-# is a COMPLETE, healthy sortie of this harness (take-off, hold, leg2..leg6, land; C2 min
-# pillar distance 0.538 m) whose banner (/tmp/supertest01.log) records its exact arm:
-#
-#     config    : apm_lio_only,sitl_basics,baro_posz,phase_a_mission,firmware defaults
-#     override  : none
-#     world     : worlds/pillars.yaml          (2.0 x 1.2 m mission square)
-#     geofence  : 5.00 m, take-off altitude 2.50 m
-#     planner   : rectangle
-#
-# So `repro` copies ALL of that and changes exactly ONE thing: PLANNER.  If that flies, the
-# thin layer is proven end to end with no other variable in play.  `mission` is the real
-# target (15 m square x 3 laps, forest world, >= 4 m/s) and differs from `repro` in several
-# variables at once -- which is why it has to come second.
-PROFILE=${PROFILE:-mission}
-# NOTE: ROOT/CODE/WS/SUP must exist BEFORE the profile block, because the mission profile names
-# a parm file by absolute path inside this repo (and `set -u` makes an unbound $ROOT fatal:
-# MEASURED, "line 74: ROOT: unbound variable", which is a clean abort but a wasted sortie slot).
-CODE=${DSH_ROOT}/scripts   # the launcher + recorders live here now (round 22 module split)
-ROOT=${DSH_ROOT}
-WS=${LIO_WS}
+CODE=$DSH_ROOT/scripts
+ROOT=$DSH_ROOT
+WS=$LIO_WS
 SUP=$ROOT/bridge_nodes/thin/planner_source_super.py
-case "$PROFILE" in
-  repro)
-    WORLD_NAME=pillars.yaml
-    Z_M=2.5; SQUARE_M=2.0; LAPS=1; HOLD_S=0
-    GEOFENCE_M=5.0
-    MISSION_PARMS=params/phase_a_mission.parm     # WP_SPD 0.25 / WP_ACC 0.3 (the slow precision arm)
-    EKF_PARMS=                                    # supertest-01: "firmware defaults", NO EKF parm
-    EXTRA_PARMS=                                  # and no override
-    ARM=baro
-    ;;
-  mission)
-    WORLD_NAME=${WORLD_NAME:-square15_forest.yaml}
-    Z_M=${Z_M:-2.0}; SQUARE_M=${SQUARE_M:-15}; LAPS=${LAPS:-3}; HOLD_S=${HOLD_S:--1}
-    GEOFENCE_M=${GEOFENCE_M:-9.0}
-    MISSION_PARMS=${MISSION_PARMS:-params/phase_a_mission_fast.parm}
-    # ARRIVE_M IS THE WAYPOINT BOX RADIUS, and it is also what decides whether the aircraft STOPS
-    # at a waypoint.  SUPER has a warm-started replan (`ReplanOnce` takes pos_init_state from the
-    # committed trajectory, i.e. WITH its velocity, and only recedes `receding_dis` when a new goal
-    # arrives), but the FSM is forced back to `PlanFromRest` -- which zeroes the initial velocity --
-    # the moment `generateExpTraj` reports NEW_TRAJ, i.e. once the old trajectory has RUN OUT.
-    # So if the pacer only declares arrival 0.25 m before the corner, the old trajectory is already
-    # spent and the handover is necessarily rest2rest: measured on pe-01/pg-01 the speed drops to 0
-    # at every corner (0 <-> 4.2 m/s with a ~5 s period).
-    # Declaring arrival at the EDGE OF THE BOX (1.5 m) hands the next goal over while the aircraft
-    # is still moving, so the replan is warm-started and it flies THROUGH the corner.
-    ARRIVE_M=${ARRIVE_M:-1.5}
-    MISSION_PARMS=${MISSION_PARMS:-params/phase_a_mission_fast.parm}
-    # MY OWN flight-trust file, not the harness's calibration one: the calibration file assumes
-    # the LIO is accurate to 3 cm, which turns a normal in-flight LIO transient into an
-    # 'EKF variance' -> 'EKF Failsafe' (measured on missionA-na-02, see params/ekf_trust_lio_flight.parm)
-    EKF_PARMS=${EKF_PARMS-$ARDUPILOT_DIR/params/ekf_trust_lio_flight.parm}
-    EXTRA_PARMS=${EXTRA_PARMS-params/guided_limits_fast.parm}
-    ;;
-  *) echo "PROFILE must be repro or mission, not '$PROFILE'" >&2; exit 2 ;;
-esac
+WORLD_NAME=${WORLD_NAME:-forest_hex20_dense.yaml}
+Z_M=${Z_M:-2.0}
+SQUARE_M=${SQUARE_M:-15}
+LAPS=${LAPS:-1}
+HOLD_S=${HOLD_S:-0}
+GEOFENCE_M=${GEOFENCE_M:-9.0}
+MISSION_PARMS=${MISSION_PARMS:-params/phase_a_mission_fast.parm}
+ARRIVE_M=${ARRIVE_M:-0.36}
+EKF_PARMS=${EKF_PARMS-$ARDUPILOT_DIR/params/ekf_trust_lio_flight.parm}
+EXTRA_PARMS=${EXTRA_PARMS-params/guided_limits_pva_2ms_pos22.parm}
 TIMEOUT_S=${TIMEOUT_S:-300}
 
 # THE TAP MUST NOT HAVE HOLES.  MEASURED: missionA-supertest-01 (the one flight that worked)
