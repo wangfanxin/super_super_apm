@@ -1,25 +1,35 @@
-# Mission A: the EKF takes EVERY source from the LIO.  No GPS, no compass, no barometer.
+# SITL base for the X quad with one IMU. The EKF uses LIO for position, velocity and yaw by default.
 #
 # BASIS: this file is the old project's `sim/config/apm_real_drone.parm`, which was generated from the
 # real aircraft's own parameter list and checked line by line against the FCU's live parameter names
 # (docs/COMPONENTS.md section 10).  Its five-source block is the configuration the real drone flies.
 # What is NEW here (and stated as such) is listed under "DEVIATIONS" at the bottom.
 #
-# HOW TO USE
-#   sim_vehicle.py ... --defaults <copter defaults>,<airframe>,<this file>   (this file LAST, it wins)
-#   and ALWAYS with WIPE_EEPROM=1: SITL's eeprom.bin overrides --defaults at boot, which is how
-#   VISO_TYPE silently stayed 0 through several attempts in the old project.
+# Load first, then the optional barometer profile, mission, EKF and experiment profiles.
+# Use -w to start SITL without saved EEPROM overriding these defaults.
 #
-# FORMAT: ArduPilot parm files do NOT support trailing comments -- a "#" after a value invalidates it.
-# Every comment sits on its own line.
+# Keep comments on their own lines.
 #
 # ============================================ EKF core
 AHRS_EKF_TYPE 3
 EK3_ENABLE 1
 EK3_PRIMARY 0
-EK3_IMU_MASK 3
+EK3_IMU_MASK 1
 EK3_AFFINITY 0
 EK3_SRC_OPTIONS 0
+
+# Running the SITL binary directly requires a frame class and type matching its X model.
+FRAME_CLASS 1
+FRAME_TYPE 1
+
+# Simulated battery/throttle failsafes and auto-disarm are disabled for the supervised test.
+BATT_FS_LOW_ACT 0
+BATT_FS_CRT_ACT 0
+FS_THR_ENABLE 0
+DISARM_DELAY 0
+
+# A single simulated IMU keeps the sensor set consistent with the LIO setup.
+INS_ENABLE_MASK 1
 
 # ==================================== vision odometry (the LIO)
 # VISO_TYPE 1 = the MAVLink backend.  Without it AP_VisualOdom::enabled() is false and

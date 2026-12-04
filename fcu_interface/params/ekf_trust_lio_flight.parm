@@ -49,8 +49,7 @@
 #   These are NOT a loosening of `EK3_*_M_NSE` (those stay as they are, and they remain inert for
 #   ExternalNav -- which is the point of writing the trust where it is actually read).
 #
-# LOAD ORDER: after apm_lio_only.parm and after the posz file, INSTEAD OF
-# ekf_trust_lio_measured.parm.  run-mission.sh appends EKF_PARM after MISSION_PARM.
+# LOAD ORDER: after the base, optional barometer and mission profiles, before EXTRA_PARM.
 
 # ---- the measurement sigmas that bound the innovation ------------------------------------
 # ROUND 43 CORRECTION.  These were loosened (0.03 -> 0.10, ALT 0.10 -> 0.30) to stop the EKF

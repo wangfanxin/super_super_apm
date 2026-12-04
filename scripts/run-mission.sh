@@ -66,7 +66,7 @@ mkdir -p "$OUT"
 # THE SIMULATED AIRFRAME MUST MATCH THE FIRMWARE'S MIXER.  MEASURED 2026-10-14 (the user's question
 # "等会，你用的不是quad x吗？"): this script passed `--model quad`, and in the simulator's own table
 # (libraries/SITL/SIM_Frame.cpp:414) `quad` is `quad_plus_motors` -- motors at 90/-90/0/180 degrees --
-# while params/sitl_basics.parm:12 sets FRAME_TYPE 1, whose mixer is X (motors at 45/-135/-45/135; the
+# while the SITL base sets FRAME_TYPE 1, whose mixer is X (motors at 45/-135/-45/135; the
 # firmware build default, ArduCopter/config.h:630 HAL_FRAME_TYPE_DEFAULT = MOTOR_FRAME_TYPE_X).
 #
 # Upstream never makes that pair: sim_vehicle.py takes the model FROM the frame (`--frame X` -> model X ->
@@ -76,25 +76,25 @@ mkdir -p "$OUT"
 # -- what "the aircraft is too heavy, its attitudes answer too late" looks like in the tap.
 # `--model x` is quad_x_motors: motor 1 front-right, 2 rear-left, 3 front-left, 4 rear-right.
 SITL_MODEL="${SITL_MODEL:-x}"
-if grep -q "^FRAME_TYPE[[:space:]]*1" "$ARD/params/sitl_basics.parm" 2>/dev/null; then
+SITL_BASE_PARM="$ARD/params/apm_lio_only.parm"
+if grep -q "^FRAME_TYPE[[:space:]]*1" "$SITL_BASE_PARM" 2>/dev/null; then
     case "$SITL_MODEL" in
         x|X) : ;;
         # CUSTOM AIRFRAME MODELS (2026-11-26): SIM_Frame::init() splits at the colon and loads the JSON when
         # the string ends in .json (SIM_Frame.cpp:458-476), so "x:/abs/model.json" is the X geometry with
         # the model's mass/props/inertia.  The base name BEFORE the colon must still be X for FRAME_TYPE 1.
         x:*.json|X:*.json) : ;;
-        *) echo "SITL_MODEL=$SITL_MODEL while sitl_basics.parm sets FRAME_TYPE 1 (X): the mixer and the" \
+        *) echo "SITL_MODEL=$SITL_MODEL while $SITL_BASE_PARM sets FRAME_TYPE 1 (X): the mixer and the" \
                 "simulated motor geometry would disagree.  Use SITL_MODEL=x, x:<model>.json, or change FRAME_TYPE." >&2
            exit 1 ;;
     esac
 fi
-# ALT_MODE selects the altitude source and therefore WHICH PHASE this flight is evidence for:
-#   baro = step (a), the stepping stone (EK3_SRC1_POSZ = 1 / VELZ = 0)
-#   lio  = step (b), the configuration mission A is defined by (POSZ = 6 / VELZ = 6)
+# The base selects LIO height and vertical velocity. Baro changes the vertical sources and origin height.
+SITL_PARMS=("$SITL_BASE_PARM")
 ALT_MODE="${ALT_MODE:-lio}"
 case "$ALT_MODE" in
-    baro) ALT_PARM="$ARD/params/phase_a_posz_baro.parm" ;;
-    lio)  ALT_PARM="$ARD/params/phase_a_posz_lio.parm" ;;
+    baro) SITL_PARMS+=("$ARD/params/phase_a_posz_baro.parm") ;;
+    lio) : ;;
     *) echo "ALT_MODE must be baro or lio, not '$ALT_MODE'" >&2; exit 1 ;;
 esac
 # WORLD and MISSION_PARM select the mission itself: the same pipeline flies the slow 2.0 x 1.2 m square in
@@ -128,17 +128,12 @@ if [ -n "${GEOFENCE_BOUNDS:-}" ] && [ "${WORLD_FENCE:-0}" = 1 ]; then
     read -r -a fences <<< "$GEOFENCE_BOUNDS"
     FENCE_ARGS+=(--geofence-bounds "${fences[@]}")
 fi
-MISSION_NAME="$(basename "$MISSION_PARM" .parm)"
-# EKF_PARM selects HOW MUCH THE EKF TRUSTS THE LIO: `params/ekf_trust_lio.parm` sets every measurement and
-# process noise to the value that has been measured, instead of the firmware's aircraft-scale defaults.
-# Empty (the default) keeps the historical configuration, so old arms stay reproducible.
+SITL_PARMS+=("$MISSION_PARM")
+# EKF_PARM applies optional LIO measurement and estimator tuning after the mission profile.
 EKF_PARM="${EKF_PARM:-}"
-EKF_ARG=""
-EKF_NAME="firmware defaults"
 if [ -n "$EKF_PARM" ]; then
     [ -f "$EKF_PARM" ] || { echo "no EKF parameter file at $EKF_PARM" >&2; exit 1; }
-    EKF_ARG=",$EKF_PARM"
-    EKF_NAME="$(basename "$EKF_PARM" .parm)"
+    SITL_PARMS+=("$EKF_PARM")
 fi
 # ONE-VARIABLE EXPERIMENTS WITHOUT TOUCHING A FROZEN FILE.  `EXTRA_PARM` is a SINGLE parameter file
 # appended LAST to `--defaults` (the firmware applies them in order, so the last wins), and it is how a
@@ -147,13 +142,13 @@ fi
 # configuration it overrode.  MEASURED 2026-10-13 and kept: two `--defaults` arguments do not accumulate
 # (the second REPLACES the first) -- which is why this is ONE comma-joined list and not a second flag.
 EXTRA_PARM="${EXTRA_PARM:-}"
-EXTRA_ARG=""
 EXTRA_NAME="none"
 if [ -n "$EXTRA_PARM" ]; then
     [ -f "$EXTRA_PARM" ] || { echo "no EXTRA_PARM file at $EXTRA_PARM" >&2; exit 1; }
-    EXTRA_ARG=",$EXTRA_PARM"
+    SITL_PARMS+=("$EXTRA_PARM")
     EXTRA_NAME="$EXTRA_PARM ($(grep -c . "$EXTRA_PARM") line(s))"
 fi
+SITL_DEFAULTS="$(IFS=,; printf '%s' "${SITL_PARMS[*]}")"
 # THE DWELL, AND WHY THE HARNESS SETS IT (F1, 2026-10-16).  The owner's requirement is a hover at every
 # corner, and the number is 5.0 s (`docs/PIPELINE.md`).  It used to be passed only when the caller exported
 # RECT_HOLD_S; with it unset the producer's `--hold-s -1` read `mission.hold_s` out of the FROZEN world
@@ -608,7 +603,8 @@ AP_REV="$(git -C "$AP" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 AP_TAP="$(grep -c "truth_tap_update" "$AP/libraries/SITL/SIM_Aircraft.cpp" 2>/dev/null || echo 0)"
 echo "   ardupilot : $AP_REV (truth-tap marker: $AP_TAP)"
 echo "   super_lio : $(git -C ${SLAM_ROOT} rev-parse --short HEAD)  liblio $(md5sum "$WS/install/super_lio/lib/liblio.so" | cut -c1-16)"
-echo "   config    : lio/config/livox_360.yaml + apm_lio_only,sitl_basics,${ALT_MODE}_posz,$MISSION_NAME,$EKF_NAME"
+echo "   config    : lio/config/livox_360.yaml, altitude $ALT_MODE"
+echo "   FCU params: $SITL_DEFAULTS"
 echo "   override  : $EXTRA_NAME   (appended LAST to --defaults: the last value wins)"
 echo "   planner   : $PLANNER -- $PLANNER_WHAT"
 echo "               $PLANNER_FILE  ->  $PLANNER_TOPIC (quadrotor_msgs/PositionCommand, frame lio_world)"
@@ -666,13 +662,13 @@ if [ "$WORLD" != "$OUT/world_used.yaml" ]; then
 fi
 CFG_NAME="$(printf '%s' "${CMD_ARGS:-}" | sed -n 's/.*--super-config[ =]\([^ ]*\).*/\1/p')"
 CFG_NAME="${CFG_NAME:-super_planner_sitl_2ms.yaml}"
-MANIFEST_ARGS=""
-[ -n "${ALT_PARM:-}" ] && MANIFEST_ARGS="$MANIFEST_ARGS --parm $ALT_PARM"
-[ -n "${EKF:-}" ] && MANIFEST_ARGS="$MANIFEST_ARGS --parm $EKF"
-[ -n "${EXTRA_ARG:-}" ] && MANIFEST_ARGS="$MANIFEST_ARGS --parm $EXTRA_ARG"
+MANIFEST_ARGS=()
+for parm in "${SITL_PARMS[@]}"; do
+    MANIFEST_ARGS+=(--parm "$parm")
+done
 python3 "$DSH_ROOT/scripts/write_manifest.py" --out "$OUT/manifest.json" --tag "$TAG" \
     --world "$WORLD" --calib "$CALIB" --config "$CFG_NAME" --extra "$BIN" \
-    --parm "$MISSION_PARM" $MANIFEST_ARGS --argv "$0 $*" \
+    "${MANIFEST_ARGS[@]}" --argv "$0 $*" \
     >/tmp/manifest-$TAG.log 2>&1 || echo "WARNING: manifest could not be written (see /tmp/manifest-$TAG.log)"
 echo
 
@@ -769,7 +765,7 @@ else
 fi
 setsid nohup $SETSID_PREFIX env $SITL_TAP_ENV "$BIN" --model "$SITL_MODEL" --speedup 1 -I0 \
     --home -35.363261,149.165230,584,0 --serial0 tcp:${PORT0:-5780} --serial1 tcp:${PORT1:-5781} --serial2 tcp:${PORT2:-5782} --serial3 tcp:${PORT3:-5783} \
-    --defaults "$ARD/params/apm_lio_only.parm,$ARD/params/sitl_basics.parm,$ALT_PARM,$MISSION_PARM$EKF_ARG$EXTRA_ARG" \
+    --defaults "$SITL_DEFAULTS" \
     -w > sitl.log 2>&1 &
 SITL=$!
 cd - > /dev/null

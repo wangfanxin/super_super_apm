@@ -106,6 +106,8 @@ SUPER 用两条已求解轨迹的绝对穿点时间比较进度。相差超过�
 
 固定高度 A* 搜索可给靠近占据格的部分增加代价。MINCO 对距离现有走廊平面小于 0.15 m 的轨迹采样加软代价，当前 `corridor_center_weight=45`。时间、平滑性和这项代价共同决定走廊里的轨迹。净空校验仍使用走廊平面和机体包络。 [A* 搜索](../hku_super/super_planner/src/super_core/astar.cpp) · [轨迹代价](../hku_super/super_planner/src/traj_opt/exp_traj_optimizer_s4.cpp)
 
+飞控仿真按顺序加载合并后的 `apm_lio_only.parm`、任务参数、EKF 调整和 GUIDED PVA 参数，覆盖时最后一项生效。`ALT_MODE=baro` 会在基础参数之后叠加气压计高度配置。每趟运行清单记录实际参与加载的文件及其哈希。 [SITL 启动与清单](../scripts/run-mission.sh)
+
 ### 制动中的轨迹接手
 
 旧制动参考剩余部分仍通过机体净空检查时，SUPER 可从已提交参考的未来拼接状态重新搜索旁路。候选须能验证到达目标，或在旧停车时刻仍保持运动且终点与旧停车位置有足够间距。提交前检查位置、速度、加速度、jerk、航向及航向角速度连续性，重新检查候选余段净空，并核对求解预算及拼接时刻。候选失败时沿用仍清晰的制动轨迹。新占据使剩余距离不足时，连续制动仍可能找不到已验证的停车解。 [制动与轨迹提交](../hku_super/super_planner/src/super_core/super_planner.cpp) · [制动换轨实测](VALIDATION.md#4-ms-密柱回归)
