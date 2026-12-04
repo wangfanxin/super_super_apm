@@ -155,3 +155,34 @@ make run MODE="$MODE" REAL_SOURCE="$REAL_SOURCE" WAYPOINTS="$WAYPOINTS"
 | 飞行中断或评分失败 | 保留运行目录，先看 `score.json`、`manifest.json` 与 `figures/index.html`，再看 `traj.log`、`lio.log`、`sitl.log` 和 `fcu_client.log`。 |
 
 改动飞行链路时应执行 `make check` 并保存对应的 SITL 评分。机器本地配置、二进制、录包和飞行图进入构建或运行目录。真实飞控接入前，按照[真机部署与验收](docs/HARDWARE.md)重新验证。
+
+## 7. 4 m/s 零接触飞行图册
+
+密柱六边形 SITL，地图种子 `20261255`。SUPER 规划速度上限 **4.0 m/s**，加速度上限 **6.0 m/s²**，jerk 上限 **10 m/s³**。本趟完成 **8/8 个航点并着陆**，Tap 和 DataFlash 均为 **零接触**，最小真值净空 **1.88 cm**，水平均速 **1.51 m/s**。
+
+![六边形柱林的下发规划参考与仿真真值轨迹](docs/figures/sitl-4ms-seed20261255/01-map-and-route.png)
+
+![两个真值记录均无接触的飞行机体净空](docs/figures/sitl-4ms-seed20261255/07-clearance.png)
+
+<details>
+<summary>展开其余 9 张图</summary>
+
+![位置与高度](docs/figures/sitl-4ms-seed20261255/02-position-and-altitude.png)
+
+![跟踪误差](docs/figures/sitl-4ms-seed20261255/03-tracking-error.png)
+
+![速度和 PVA](docs/figures/sitl-4ms-seed20261255/04-velocity-and-pva.png)
+
+![LIO 与飞控 EKF](docs/figures/sitl-4ms-seed20261255/05-lio-and-ekf.png)
+
+![航点细节](docs/figures/sitl-4ms-seed20261255/06-waypoint-detail.png)
+
+![飞行阶段耗时](docs/figures/sitl-4ms-seed20261255/08-phase-timing.png)
+
+![障碍与膨胀](docs/figures/sitl-4ms-seed20261255/09-obstacle-inflation.png)
+
+![分段柱体剖面](docs/figures/sitl-4ms-seed20261255/10-pillar-sections.png)
+
+![机头朝向与地速方向](docs/figures/sitl-4ms-seed20261255/11-heading-and-course.png)
+
+</details>
