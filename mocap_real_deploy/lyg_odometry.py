@@ -25,6 +25,7 @@ _MIN_VELOCITY_DT_S = 0.003
 _MAX_VELOCITY_DT_S = 0.20
 _MAX_STEP_SPEED_MPS = 5.0
 _CLOUD_INTERVAL_S = 0.10
+_FRAME_RESTART_GAP_S = 0.50
 
 
 class OdometrySample(NamedTuple):
@@ -90,6 +91,7 @@ class LygTracker:
         self.obstacles = obstacles
         self.required = {rigid_id, *obstacles}
         self.last_frame = -1
+        self.last_frame_time = None
         self.previous = None
         self.centers = {}
         self.points = None
@@ -110,9 +112,17 @@ class LygTracker:
 
     def update(self, frame, now):
         """Withhold data until pose, velocity and every declared marker are valid."""
-        if self.fault or frame.FrameId <= self.last_frame:
+        if self.fault or frame.FrameId == self.last_frame:
             return None
+        if frame.FrameId < self.last_frame:
+            # A restarted publisher can reuse smaller IDs. Give the bridge's
+            # 0.25 s staleness check time to see the gap, and never reuse the
+            # preceding velocity sample or reset the obstacle anchors.
+            if now - self.last_frame_time < _FRAME_RESTART_GAP_S:
+                return None
+            self.previous = None
         self.last_frame = frame.FrameId
+        self.last_frame_time = now
         tracked = self._observed(frame)
         for marker, center in self.centers.items():
             if marker in tracked and np.linalg.norm(tracked[marker][1] - center) > _MARKER_MOVEMENT_M:

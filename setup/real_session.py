@@ -3,11 +3,13 @@
 
 import argparse
 from datetime import datetime
+from importlib import import_module
 import ipaddress
 import json
 import math
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -18,7 +20,7 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "bridge_nodes"))
+sys.path[:0] = [str(ROOT / "bridge_nodes"), str(ROOT)]
 from common.waypoints import read_waypoints
 
 SIM_CALIB = ROOT / "calib/calib.json"
@@ -116,6 +118,41 @@ def mid360_network():
     return data
 
 
+def mocap_host():
+    host = setting("MOCAP_HOST")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+        if len(host) > 254 or not re.fullmatch(rf"{label}(?:\.{label})*\.?", host):
+            raise ValueError("MOCAP_HOST must be an IP address or hostname, without a port") from None
+        return host
+
+
+def verify_runtime(source, stage):
+    modules = ["rclpy", "nav_msgs.msg"]
+    if source == "mocap":
+        modules += ["builtin_interfaces.msg", "sensor_msgs.msg", "zmq", "google.protobuf.message_factory"]
+    if stage != "sensor":
+        modules += ["pymavlink.mavutil", "quadrotor_msgs.msg", "std_msgs.msg", "geometry_msgs.msg"]
+    if stage == "mission":
+        modules += ["mars_quadrotor_msgs.msg", "std_srvs.srv"]
+    for module in modules:
+        try:
+            import_module(module)
+        except ImportError as exc:
+            raise ValueError(f"Cannot import {module}: {exc}. Activate the ROS Python venv, install "
+                             f"requirements.txt, and build with make deploy MODE=real REAL_SOURCE={source}.") from exc
+    if source == "mocap":
+        from mocap_real_deploy.lyg_odometry import lyg_frame_type
+        try:
+            lyg_frame_type()
+        except (AttributeError, ImportError, TypeError) as exc:
+            raise ValueError(f"Cannot load the LYG Protobuf decoder: {exc}. Install requirements.txt in this venv.") from exc
+
+
 def sensor_commands(source, stage, out):
     if source == "lio":
         configs = {"lio_real.yaml": lio_profile(), "mid360_used.json": mid360_network()}
@@ -132,17 +169,16 @@ def sensor_commands(source, stage, out):
         }
         return commands, "/lio/robo/odom", configs
 
-    host = str(ipaddress.IPv4Address(setting("MOCAP_HOST")))
+    host = mocap_host()
     port = int(os.environ.get("MOCAP_PORT", "6868"))
     rigid_id = int(os.environ.get("MOCAP_RIGID_ID", "0"))
-    if not 1 <= port <= 65535 or rigid_id < 0:
-        raise ValueError("Choose a valid mocap port and nonnegative rigid ID")
+    if not 1 <= port <= 65535 or not 0 <= rigid_id <= 0xFFFFFFFF:
+        raise ValueError("Choose a valid mocap port and an unsigned 32-bit rigid ID")
     cmd = [sys.executable, str(ROOT / "mocap_real_deploy/lyg_odometry.py"),
            "--host", host, "--port", str(port),
            "--rigid-id", str(rigid_id), "--odom-topic", MOCAP_ODOM, "--cloud-topic", MOCAP_CLOUD]
     if stage == "mission" or os.environ.get("MOCAP_OBSTACLES"):
         obstacle_path = file_setting("MOCAP_OBSTACLES")
-        sys.path.insert(0, str(ROOT))
         from mocap_real_deploy.lyg_odometry import read_obstacles
         read_obstacles(obstacle_path, rigid_id)
         cmd += ["--obstacles", str(obstacle_path)]
@@ -161,8 +197,11 @@ def assemble(source, stage, out):
         raise ValueError("FCU_SYSID must be the intended vehicle's MAVLink system ID")
     if not link.startswith(("/dev/", "tcp:", "udpin:", "udpout:")):
         raise ValueError("FCU_LINK must select the actual serial device or a MAVLink router endpoint")
-    if link.startswith("/dev/") and not Path(link).exists():
-        raise ValueError(f"FCU serial device does not exist: {link}")
+    if link.startswith("/dev/"):
+        if not Path(link).exists():
+            raise ValueError(f"FCU serial device does not exist: {link}")
+        if not os.access(link, os.R_OK | os.W_OK):
+            raise ValueError(f"Cannot read and write FCU serial device {link}; check its permissions and group membership")
     bridge = [sys.executable, str(ROOT / "bridge_nodes/mavlink/bridge_node.py"),
               "--real-stage", stage, "--real-target-system", str(sysid),
               "--mav", link, "--calib-file", str(calib), "--lio-topic", odom,
@@ -252,6 +291,7 @@ def main():
     out = Path(setting("LIO_LOGS")).expanduser().resolve() / name
     try:
         commands, configs = assemble(args.source, stage, out)
+        verify_runtime(args.source, stage)
     except (OSError, ValueError, KeyError, TypeError, ImportError, yaml.YAMLError) as error:
         parser.error(str(error))
     print(f"Real source={args.source}, stage={stage}; processes: {', '.join(commands)}")

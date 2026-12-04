@@ -17,10 +17,9 @@ LIO 构建自动下载并编译固定版本的 Livox-SDK2，随同 MID-360 驱�
 make deploy MODE=real REAL_SOURCE=lio
 ```
 
-动捕模式构建 SUPER 和控制消息，使用仓库内的 LYG 接收器及其消息定义。在同一个 ROS 环境和 venv 中安装依赖并构建。
+动捕模式构建 SUPER 和控制消息。Orin 端接收器和 LYG 消息定义在 `mocap_real_deploy/lyg_odometry.py`，ZeroMQ 和 Protobuf 由仓库根目录的 `requirements.txt` 安装。现场 LYG 工作站负责启动动捕软件并开放数据发布。
 
 ```bash
-sudo apt install python3-zmq python3-protobuf
 make deploy MODE=real REAL_SOURCE=mocap
 ```
 
@@ -35,7 +34,7 @@ cp mocap_real_deploy/site.env.example mocap_real_deploy/site.env
 
 - **MID-360 网络**。给 Orin 的雷达网口设置可与 MID-360 互通的静态 IPv4，把网口地址和雷达地址分别填入 `LIVOX_HOST_IP`、`LIVOX_LIDAR_IP`。启动器据此生成本次运行的 `mid360_used.json`。需要自定义端口或完整网络配置时，可用 `LIVOX_CONFIG` 指定 JSON 文件。保留驱动的零外参，由 LIO 应用实际安装外参。驱动向 `/livox/lidar` 发布约 10 Hz 的 `CustomMsg`，向 `/livox/imu` 发布内置 IMU，LIO 使用点的相对采样时间去畸变。 [现场模板](../lio_real_deploy/site.env.example) · [MID-360 启动](../slam/livox_ros_driver2/launch_ROS2/mid360_real_launch.py)
 - **LIO 安装**。运行时在共用配置上叠加真机消息类型、当地重力、安装外参和地面开关，实际生效的参数保存在运行目录的 `lio_real.yaml`。`REAL_LIO_CONFIG` 可替换默认真机覆盖文件。默认沿用旧配置的 45° 下视安装、机体平移 `[0.085, 0, 0.075]` m 和雷达至 IMU 平移 `[-0.011, -0.02329, 0.04412]` m。每换一套安装，按实际方向和杆臂在台架确认，整条链路各应用一次。 [共用 LIO 配置](../slam/config/livox_360.yaml) · [真机覆盖](../slam/config/livox_360_real.yaml)
-- **LYG 动捕**。填写动捕发布端的 `MOCAP_HOST`，默认端口 6868、机身刚体 ID 0。仓库内置所需的 Protobuf 字段定义，直接读取 LYG 的 ZeroMQ 数据。里程计发布到 `/real/mocap/odom`，位置为米、机体为 FLU，姿态按旧程序约定转换。时间戳用 Orin 的接收时间，速度由连续帧估算。先测采样频率、网络抖动和轴向。 [现场模板](../mocap_real_deploy/site.env.example) · [LYG 适配器](../mocap_real_deploy/lyg_odometry.py)
+- **LYG 动捕**。在动捕工作站启用 LuMoSDK 的 ZeroMQ TCP 数据发布并开启刚体跟踪。`MOCAP_HOST` 填工作站的 IP 或主机名，默认端口 6868，`MOCAP_RIGID_ID` 按现场刚体编号填写。接收器使用刚体位置、跟踪标志和欧拉角，向 `/real/mocap/odom` 发布米制位置与 FLU 机体速度。时间戳用 Orin 的接收时间。先用 `sensor` 阶段验证话题、轴向、采样频率和网络抖动。 [现场模板](../mocap_real_deploy/site.env.example) · [LYG 适配器](../mocap_real_deploy/lyg_odometry.py)
 - **动捕障碍**。执行任务时 `MOCAP_OBSTACLES` 必须指向 `[{"id": 2, "radius_m": 0.25}]` 这类 JSON。为每个实际障碍填刚体 ID 和包住其实体的半径，并把标记刚体原点设在障碍中心。`/real/mocap/cloud` 约 10 Hz 发布这些球，ROG-Map 登记占据且关闭射线清除。未登记的墙、柱和人员不在这张地图里。声明的标记丢失时，里程计和地图都暂停；障碍标记偏离初始化位置超过 5 cm 时，两路锁止至重启。 [障碍清单示例](../mocap_real_deploy/obstacles.example.json)
 
 ```bash
@@ -46,7 +45,9 @@ make verify MODE=real REAL_SOURCE=mocap
 make run MODE=real REAL_SOURCE=mocap
 ```
 
-`make verify` 或 `bash <目录>/run.sh --check` 检查当前阶段的配置并退出。运行时 ROS 默认使用该 Orin 的本机域 31，日志在 `.runs/real/`。从另一终端看话题和调服务时，使用同一 ROS 环境，并导出 `ROS_DOMAIN_ID=31 ROS_LOCALHOST_ONLY=1`。如果现场 `REAL_ROS_DOMAIN_ID` 有改动，用同一个值。可用 `REAL_ENV=/path/to/site.env` 指定现场配置。
+`make verify` 或 `bash <目录>/run.sh --check` 检查当前阶段的配置与运行依赖。串口模式还检查当前账号的读写权限，现场按设备权限配置相应用户组。发布端连通性由运行中的 `sensor` 阶段验证。ROS 默认使用该 Orin 的本机域 31，日志在 `.runs/real/`。从另一终端看话题和调服务时，使用同一 ROS 环境，并导出 `ROS_DOMAIN_ID=31 ROS_LOCALHOST_ONLY=1`。如果现场 `REAL_ROS_DOMAIN_ID` 有改动，用同一个值。可用 `REAL_ENV=/path/to/site.env` 指定现场配置。
+
+动捕发布端重启导致帧号回退时，接收器等至少 0.50 s，再用两帧新数据恢复里程计。障碍锚点沿用会话内的初始位置。任务飞行中的定位过期仍由任务门禁处理，恢复任务前按场地流程重新联调与授权。
 
 ### Super-LIO 配置对照
 

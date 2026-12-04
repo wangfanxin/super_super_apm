@@ -95,9 +95,9 @@ python3 -m venv --system-site-packages .build/venv
 source .build/venv/bin/activate
 export PYTHONNOUSERSITE=1
 python3 -m pip install -r requirements.txt
-make deploy
-make check
 ```
+
+仿真继续第 3 节。MID-360 和 LYG 真机按第 4 节选择对应的部署命令。
 
 `make deploy` 先检查依赖，再下载固定的 ArduPilot 提交和其子模块，生成原生 SITL 及本项目的 tap 版本，构建两个 ROS 工作区并执行环境核查。重跑时复用已经符合版本和补丁签名的下载与构建。ROS 工作区分别包含 SUPER/ROG-Map 和 Super-LIO，仿真用的 MID-360 射线表随仓库提供。Waf 构建环境的官方说明见 [ArduPilot Linux 构建环境](https://ardupilot.org/dev/docs/building-setup-linux.html)。
 
@@ -106,6 +106,8 @@ make check
 ## 3. 飞行与图册
 
 ```bash
+make deploy
+make check
 make fly TAG=hex
 make demo TAG=hex-repeat
 make fly WORLD=corridor8x100_dense.yaml TAG=line
@@ -119,7 +121,7 @@ make evidence TAG=hex-01-01
 在 Orin NX 上按前两节准备 ROS 2 和 Python，安装 `requirements.txt` 后按定位来源选择构建命令。
 
 - `make deploy MODE=real REAL_SOURCE=lio` 构建 MID-360 与 Super-LIO 链路。
-- `make deploy MODE=real REAL_SOURCE=mocap` 构建 LYG 动捕链路。
+- `make deploy MODE=real REAL_SOURCE=mocap` 构建 LYG 动捕链路。Orin 端用仓库内的接收器连接现场动捕工作站，Python 依赖已列在 `requirements.txt`。
 
 用相同的 `MODE`、`REAL_SOURCE` 执行 `make verify` 和 `make run`。默认先做传感器联调。构建依赖、现场标定与导航任务步骤见 [真机部署](docs/HARDWARE.md)。
 

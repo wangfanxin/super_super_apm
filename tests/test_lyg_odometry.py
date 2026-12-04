@@ -90,6 +90,20 @@ class LygOdometryTest(unittest.TestCase):
         self.assertIsNone(tracker.update(frame(2, rigid(0)), 100.40))
         self.assertIsNotNone(tracker.update(frame(3, rigid(0)), 100.42))
 
+    def test_publisher_restart_recovers_after_gap_with_fresh_velocity_samples(self):
+        tracker = LygTracker(0, {2: 0.2})
+        marker = rigid(2, (1000.0, 2000.0, 1200.0))
+        self.assertIsNone(tracker.update(frame(401, rigid(0), marker), 20.00))
+        self.assertIsNotNone(tracker.update(frame(402, rigid(0), marker), 20.02))
+        points = tracker.points
+        self.assertIsNone(tracker.update(frame(0, rigid(0), marker), 20.10))
+        self.assertEqual(tracker.last_frame, 402)
+        self.assertIsNone(tracker.update(frame(22, rigid(0), marker), 20.55))
+        sample = tracker.update(frame(23, rigid(0, (20.0, 0.0, 1000.0)), marker), 20.57)
+        self.assertIsNotNone(sample)
+        np.testing.assert_allclose(sample.velocity_flu, [0.0, -1.0, 0.0], atol=1e-9)
+        self.assertIs(tracker.points, points)
+
     def test_reports_only_the_exact_tracked_body_and_valid_euler(self):
         tracker = LygTracker(0, {})
         self.assertIsNone(tracker.update(frame(1, rigid(1)), 100.01))
