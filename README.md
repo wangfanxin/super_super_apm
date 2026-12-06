@@ -7,7 +7,9 @@
 | [部署与使用（本页）](README.md) | 从克隆到构建、飞行、看图 |
 | [链路与版本差异](docs/ARCHITECTURE.md) | 完整闭环图、话题、频率、重要参数及相对原始 Git 的改动 |
 | [地图与验收](docs/VALIDATION.md) | 重飞与出图命令、地图生成、评分口径、实测结果 |
-| [真机部署](docs/HARDWARE.md) | MID-360 和 LYG 动捕两个部署入口、现场标定和分阶段验收 |
+| [真机部署](docs/HARDWARE.md) · [真机调参速查](docs/HARDWARE.md#真机调参速查) | MID-360 和 LYG 动捕部署、现场标定、调参位置和验收 |
+
+[飞行演示视频（MP4）](demo_video_fly.mp4)
 
 ## 仓库目录
 
@@ -58,6 +60,7 @@ super_super_apm/
 ├── .editorconfig            编辑器格式规则
 ├── .gitignore               Git 忽略规则
 ├── CITATION.cff             引用信息
+├── demo_video_fly.mp4       飞行演示视频
 ├── VERSION                  发布版本
 └── README.md                部署与使用说明
 ```

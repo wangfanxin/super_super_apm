@@ -70,6 +70,52 @@ ROG-Map 在规划侧单独建立 0.05 m 占据网格和 0.10 m 膨胀网格，`i
 - **规划高度**。真实 LIO 保留重力对齐，关闭 `level_with_launch_floor` 和 `track_level_floor`。地板斜、台阶、平台或观测退化时，固定水平面容易给出错误高度；真实 LIO 的 Z 仍会有漂移。动捕模式直接用刚体 Z。旧 LIO 飞控配置使用 ExternalNav 作高度源。飞控如果改用气压高度，变化发生在飞控 EKF，SUPER 与点云仍依赖定位源本身的 Z。现场用独立的测高或动捕做静置、已知升降和等高平移，分别记录原点偏差和随时间、路程变化的漂移；连续漂移需先定位，单次标定平移只能校正固定基准。
 - **真实任务**。`mission` 阶段用 `WAYPOINTS` 或 `site.env` 的 `REAL_MISSION` 指定航点文件。格式与仿真一致。`mission.takeoff_alt` 在这个阶段是固定规划高度，单位 m，属于 FCU 局部 ENU，也用于判断准入悬停高度。不同航点采用同一 Z。`REAL_GROUND_L_M`、`REAL_CEILING_L_M` 属于定位 L 系，是 ROG-Map 的虚拟边界。地图以体素对齐上下界并在膨胀层额外留边，确认任务高度在有效走廊内。`REAL_ROBOT_RADIUS_M` 属于规划器机身包络，以实测旋翼外缘与误差预算填写。真机初始速度上限为 0.5 m/s，由 `REAL_SPEED_MPS` 设置。 [航点格式](../README.md#5-自定义航点) · [任务模板](../setup/real_mission.example.yaml) · [真机启动器](../setup/real_session.py)
 
+## 真机调参速查
+
+MID-360 LIO 和 LYG 共用 SUPER 规划参数。现场项填对应部署目录的 `site.env`，任务启动时由 `planner_profile()` 在共用 YAML 上覆盖真机值。默认运行目录是 `.runs/real/<定位源>-<时间>/`。本次规划参数看 `planner_real.yaml`，MID-360 定位参数看 `lio_real.yaml`。两份文件是启动记录，下一次启动请改表中的配置来源。 [LIO 现场模板](../lio_real_deploy/site.env.example) · [LYG 现场模板](../mocap_real_deploy/site.env.example) · [真机配置生成](../setup/real_session.py)
+
+### 机体、障碍和任务高度
+
+| 参数 | 修改位置和当前值 | 意义 |
+| --- | --- | --- |
+| `REAL_ROBOT_RADIUS_M` → `super_planner.robot_r` | 对应的 `site.env`，真机必填，单位 m。默认 SITL YAML 为 0.25 m | SUPER 用于安全走廊及轨迹机体净空检查的包络半径。以规划中心到最远旋翼外缘或护圈的实测距离为起点，结合定位和跟踪误差留余量。若 34 cm 是完整外包正方形的边长，以其中心为原点时的几何外接半径约 0.240 m。 |
+| `rog_map.resolution` | 共用规划 YAML，0.05 m | 原始占据体素边长，影响障碍细节、地图计算量及净空检查的空间粒度。 |
+| `rog_map.inflation_resolution`、`inflation_step`、`one_step_diagonals` | 共用规划 YAML，0.10 m、1、`false` | 膨胀层体素边长、膨胀步数和一步膨胀是否包含斜邻格。目前占据格向六个轴向邻格各扩一步，标称方向距离 0.10 m。膨胀网格和机体半径在不同检查中使用，实际可通过宽度还受离散网格对齐影响。 |
+| `rog_map.unk_inflation_en`、`unk_inflation_step` | 共用规划 YAML，`false`、0 | 单独控制未知区域的膨胀。前方未知区域限速和障碍遮挡检查还有各自的判定。 |
+| `rog_map.raycasting.p_hit`、`p_miss`、`p_occ` | 共用规划 YAML，0.90、0.48、0.85 | 分别控制命中增加占据证据、射线穿过增加空闲证据，以及判为占据的概率阈值。LIO 模式使用射线更新，LYG 模式把现场清单中的标记障碍作为静态点云写入地图并关闭射线更新。 |
+| `super_planner.traj_clearance_check_mode`、`traj_clearance_dt` | 共用规划 YAML，2、0.05 s | 启用机体包络的轨迹净空复核。时间步长取 `traj_clearance_dt` 与原始占据体素边长除以规划速度上限中的较小值，下限 1 ms。 |
+| `mission.takeoff_alt`、`REAL_CALIB` | 航点 YAML 和 `site.env` 指定的现场标定文件 | 任务高度用飞控 ENU。标定的 `t_WL[2]` 定义两系的高度平移，规划高度由任务高度减去该平移得到。 |
+| `REAL_GROUND_L_M`、`REAL_CEILING_L_M` | 对应的 `site.env`，真机必填，单位 m | 定位 L 系下的地图虚拟上下界。ROG-Map 按体素向内对齐，膨胀层还会额外留边。核对规划日志中的实际虚拟高度和任务 Z。 |
+
+[共用规划 YAML](../hku_super/config/super_planner_sitl_2ms.yaml) · [ROG-Map 体素和边界](../hku_super/rog_map/include/rog_map/rog_map_core/config.hpp) · [航点模板](../setup/real_mission.example.yaml) · [标定模板](../setup/real_calibration.example.json)
+
+### 规划运动能力与飞控
+
+| 参数 | 修改位置和当前真机值 | 意义 |
+| --- | --- | --- |
+| `REAL_SPEED_MPS` → `traj_opt.boundary.max_vel` | 对应的 `site.env`，默认 **0.50 m/s** | SUPER 的轨迹速度上限，也用来生成连续过点的速度参考。 |
+| `traj_opt.boundary.max_acc`、`max_jerk` | `setup/real_session.py` 的 `planner_profile()`，当前固定 **1.0 m/s²**、**2.0 m/s³** | MINCO 正常轨迹的线加速度和加加速度约束。真机启动器写入这两个值时会覆盖共用 YAML。 |
+| `super_planner.emergency_max_jerk` | 同一真机生成函数，当前固定 **5.0 m/s³** | 常规制动无法满足当前净空时，应急停车轨迹允许的 jerk 上限。 |
+| `super_planner.yaw_dot_max`、`yaw_tangent_tracking` | 共用规划 YAML，3.0 rad/s、`true` | SUPER 航向轨迹的参考角速度尺度及沿轨迹切向跟随设置。飞控的实际转向能力需从航向参考与实测日志核对。 |
+| `super_planner.perception_unknown_ratio`、`perception_slow_vel` | 共用规划 YAML，0.80、0.90 m/s | 前视采样的未知比例超阈值或侧向余量不足时，限速取任务上限与 0.90 m/s 的较小值。真机默认档取 0.50 m/s。 |
+| `fsm.replan_rate`、`super_planner.replan_time_limit`、`replan_forward_dt` | 共用规划 YAML，10 Hz、0.12 s、0.15 s | 分别是重规划请求频率、求解预算和轨迹接续前视时间。用 Orin 实测耗时及 PVA 下发间隔核对接续余量。 |
+| 实际起飞质量、`PSC_*`、`ATC_*`、`EK3_SRCn_*`、`VISO_DELAY_MS` | 称量实机，并查看飞控的当前参数和 DataFlash。共用规划 YAML 的 `traj_opt.flatness.mass` 为 1.63 kg | 位置与姿态跟踪、EKF 定位源和外部导航延迟分别由真机飞控配置。仓库 `fcu_interface/params/` 存的是 SITL 参数。 |
+
+[真机约束覆盖](../setup/real_session.py) · [SUPER 轨迹边界](../hku_super/config/super_planner_sitl_2ms.yaml) · [ArduPilot EKF 数据源](https://ardupilot.org/copter/docs/common-ekf-sources.html)
+
+### MID-360 Super-LIO
+
+先看共用配置 `slam/config/livox_360.yaml`，再看真机覆盖 `slam/config/livox_360_real.yaml`。只给某台机器改参数时，可把默认真机覆盖文件另存一份，按相同 ROS YAML 结构添加需要覆盖的键，并在 LIO 的 `site.env` 里用 `REAL_LIO_CONFIG` 指向这份文件。 [共用配置](../slam/config/livox_360.yaml) · [真机覆盖](../slam/config/livox_360_real.yaml)
+
+| 参数 | 当前真机值和来源 | 意义 |
+| --- | --- | --- |
+| `lio.sensor.voxel_fliter_size` | 共用，**0.20 m** | 匹配前降采样的体素边长，影响匹配点数、定位精度与每帧耗时。键名保留源码中的 `fliter` 拼写。 |
+| `lio.hash_map.vox_resolution` | 共用，**0.25 m** | LIO 内部 OctVox 地图的索引体素边长，影响匹配邻域。 |
+| `lio.sensor.filter_rate` | 共用，1 | MID-360 原始扫描点的取样步长。 |
+| `lio.output.dense`、`lio.output.pub_step` | 共用，`true`、1 | 向 ROG-Map 发布匹配体素降采样之前的去畸变世界系扫描。每个有效处理帧都可发布，MID-360 常见约 10 Hz。 |
+| `lio.extrinsic.odom_robo`、`lio.extrinsic.lidar_imu` | 真机覆盖。默认沿用 45° 下视，安装平移与旋转以文件为起点 | 机体和雷达、IMU 之间的外参。换机架后按实际安装核对方向和杆臂。 |
+| `lio.sensor.lidar_type`、`lio.sensor.gravity_norm`、`lio.kf.level_with_launch_floor`、`lio.kf.track_level_floor` | 真机覆盖，1、9.7946 m/s²、`false`、`false` | 使用 MID-360 的 CustomMsg、当地重力和真实安装参数。真机启动器要求两项仿真地板校准开关关闭。 |
+
 ## 4. 台架到人工授权任务
 
 | `REAL_STAGE` | 运行内容 | 检查项 |
