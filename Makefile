@@ -20,7 +20,7 @@ help:
 	@echo "make build    构建两个 colcon 工作区（setup/build.sh）"
 	@echo "make check    无飞行门禁（tests/run_all.sh）"
 	@echo "make demo     同一配置跑两趟六边形 SITL"
-	@echo "make fly      跑一趟 SITL，可传 WORLD=corridor8x100_dense.yaml"
+	@echo "make fly      默认 4 m/s 跑一趟 SITL，可传 WORLD=corridor8x100_dense.yaml"
 	@echo "WAYPOINTS=/path/to/route.yaml   为仿真或真机指定同格式的航点文件"
 	@echo "make evidence TAG=demo-01-01   从一次录制重建图册"
 	@echo "make clean    删除 .build/.runs（会删两个工作区与录制，谨慎）"

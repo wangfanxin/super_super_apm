@@ -89,10 +89,15 @@ for i in $(seq 1 "$ATTEMPTS"); do
   if [ "$WHAT" = "super" ]; then
     PLANNER=$SUP
     SUPER_CONFIG=${SUPER_CONFIG:-super_planner_sitl_2ms.yaml}
+    if [ -z "${FLIGHT_SPEED:-}" ]; then
+      config_path="$SUPER_CONFIG"
+      if [[ "$config_path" != /* ]]; then config_path="$SUPER_PLANNER_ROOT/config/$config_path"; fi
+      FLIGHT_SPEED=$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["traj_opt"]["boundary"]["max_vel"])' "$config_path")
+    fi
     CMD_ARGS="--super-config $SUPER_CONFIG --square-m $SQUARE_M --laps $LAPS --z $Z_M \
 --tour ${TOUR:-world} \
 --arrive-m $ARRIVE_M --hold-s $HOLD_S --first-hold-s ${FIRST_HOLD_S:-3.0} \
---leg-timeout-s ${LEG_TIMEOUT_S:-35} --flight-speed ${FLIGHT_SPEED:-2.0} \
+--leg-timeout-s ${LEG_TIMEOUT_S:-35} --flight-speed $FLIGHT_SPEED \
 --settle-speed ${SETTLE_SPEED:-0.30} --settle-s ${SETTLE_S:-0.6} \
 --vertical-first-m $Z_M --final-arrive-m ${FINAL_ARRIVE_M:-0.25} \
 --pass-by-m ${PASS_BY_M:-0.34} --pass-by-long-m ${PASS_BY_LONG_M:-0.55} \

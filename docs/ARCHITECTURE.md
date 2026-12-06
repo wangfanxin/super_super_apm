@@ -91,18 +91,18 @@ flowchart LR
 | 概率 | 命中 `p_hit=0.90` 给体素累加占据证据；射线穿过 `p_miss=0.48` 累加空闲证据。`p_occ=0.85`、`p_free=0.499` 是占据和空闲阈值，信念限制在 `[0.12,0.98]`。这些是对数几率更新用的概率参数，与碰撞净空是不同量。 |
 | 几何 | 0.10 m 是 A* 使用的粗膨胀图一格轴向膨胀。走廊与候选轨迹的机体净空检查用 0.25 m 半径；检查对原始概率图取机体包络占据，两项不直接相加。评分扣除独立的 0.225 m 旋翼包络。 |
 | 走廊 | 水平搜索前视 12 m，固定高度 A*、线段与 CIRI 走廊、MINCO；走廊种子扩展参数 0.56 m，普通引导段 1.0 m，安全走廊段上限 6.0 m。允许通过有净空的直线，也在发现障碍后绕行。 |
-| 速度 | MINCO 巡航上限 2.0 m/s、加速度 5.0 m/s²、jerk 5.0 m/s³。预计制动距离内，未观测比例超过 80% 或侧向余量不足时，候选速度上限降到 0.90 m/s；紧急制动 jerk 上限 30.0 m/s³。 |
+| 速度 | 默认 SITL 规划上限为 4.0 m/s、6.0 m/s²、10.0 m/s³。2 m/s 真机基线为 2.0 m/s、5.0 m/s²、5.0 m/s³。两档的应急制动 jerk 均为 30.0 m/s³。预计制动距离内，未观测比例超过 80% 或侧向余量不足时，候选速度上限降到 0.90 m/s。 |
 | 到点 | 任务不设中间驻留，常规空间到点门限 0.36 m，过点平面的侧向误差门限 0.34 m，相邻样本沿程跨度受 0.55 m 限制。终点运行默认 0.25 m 口径；离线真值到点半径独立为 0.50 m。 |
 | 换规划 | 旧轨迹的 0.15 s 未来状态是拼接边界，求解墙钟预算 0.12 s，轨迹不能错过拼接时刻提交。位置、速度、加速度沿旧前缀连续。 |
 | 过角点 | 入段与出段的单位方向之和给出角平分线，保有正向过点速度。备用停车段只用于已提交参考的安全收尾。新旧方案目标相同且旧轨迹净空验证仍通过时，临近过点优先保持进度，明显延迟的候选被拒绝。新目标或新占据仍可触发切换、改道或制动。 |
-| 朝向 | 用轨迹切向而不是直接指向下一航点，`yaw_dot_max=3.0 rad/s`。低速或急转仍可能存在机头与地速偏角，按图中地速与机头对照评估。 |
-| 飞控 | 默认仿真模型 1.63 kg / 250 mm。GUIDED/EKF 参数覆盖含 `PSC_NE_POS_P=2.2`、水平速度 PID `4.2/0.9/0.12`、速度前馈 `0.245`、`EK3_TAU_OUTPUT=10`。60 ms 倾角前馈仅编入 SITL。飞行速度由 SUPER 限制，飞控自己的 `WP_SPD` 是跟踪能力上限。 |
+| 朝向 | 两档共用 `super_planner.yaw_dot_max=3.0 rad/s`。SUPER 以规划速度的水平切向生成航向，按 `0.65 × yaw_dot_max` 限制插值节点之间的角度步进。MAVLink 下发航向角并屏蔽 `yaw_rate`。 |
+| 飞控 | 仿真模型 1.63 kg，轴距 250 mm。4 m/s 默认档使用 `PSC_NE_POS_P=2.6`、`VISO_POS_M_NSE=0.04` 和 `ATC_RATE_WPY_MAX=150.0`，用于 SITL 的 GUIDED 跟踪和航向目标整形。60 ms 倾角前馈编入 SITL。 |
 
-原版 HKU SUPER 示例也有 `p_hit=0.90`、`p_occ=0.85`，以 `p_miss=0.49` 配置射线更新项。此项目配置启用射线更新并改为 0.48，故同样数量的穿透射线更快清除占据。A*、CIRI、MINCO 和从旧轨迹取接缝状态沿用 SUPER 的方法。固定高度、安全停车策略、过点进度保护、LIO→ROG-Map 输入和 ArduPilot 通路属于本项目集成。 [HKU SUPER 示例](https://github.com/hku-mars/SUPER/blob/master/super_planner/config/click_smooth_ros1.yaml) · [当前规划配置](../hku_super/config/super_planner_sitl_2ms.yaml) · [飞控参数](../fcu_interface/params/guided_limits_pva_2ms_pos22.parm)
+原版 HKU SUPER 示例也有 `p_hit=0.90`、`p_occ=0.85`，以 `p_miss=0.49` 配置射线更新项。此项目配置启用射线更新并改为 0.48，故同样数量的穿透射线更快清除占据。A*、CIRI、MINCO 和从旧轨迹取接缝状态沿用 SUPER 的方法。固定高度、安全停车策略、过点进度保护、LIO→ROG-Map 输入和 ArduPilot 通路属于本项目集成。 [HKU SUPER 示例](https://github.com/hku-mars/SUPER/blob/master/super_planner/config/click_smooth_ros1.yaml) · [4 m/s 规划](../hku_super/config/super_planner_sitl_4ms.yaml) · [4 m/s SITL 飞控](../fcu_interface/params/guided_limits_pva_4ms_pos26_yaw150.parm)
 
 ## 相对原始 Git 的改动
 
-比较基线是用户原仓库提交 `793e5509f69a6b562536210d7731a879e1f7f163`。基线已有一套 2 m/s PVA 的 `make demo`，默认 `make fly` 是旧六边形启动臂。本版把常用入口合并到同一套 2 m/s 配置。
+比较基线是用户原仓库提交 `793e5509f69a6b562536210d7731a879e1f7f163`。基线已有一套 2 m/s PVA 的 `make demo`，默认 `make fly` 是旧六边形启动臂。当前 `make fly` 和 `make demo` 均默认选择 4 m/s SITL 档，真机入口单独继承 2 m/s 档。 [4 m/s 仿真配置](../hku_super/config/super_planner_sitl_4ms.yaml) · [2 m/s 真机基线](../hku_super/config/super_planner_sitl_2ms.yaml)
 
 | 层 | 原始 Git → 当前版本 |
 | --- | --- |

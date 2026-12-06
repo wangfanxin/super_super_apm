@@ -1,0 +1,45 @@
+# ArduPilot GUIDED PVA controller profile for the 250 mm SITL model.
+# WP_* are firmware correction/navigation limits in SI units.
+# Mission cruise speed and trajectory limits are set by SUPER.
+
+# SERIAL0 is unthrottled TCP in SITL. Match the HAL's nominal 10 Mbit/s
+# transport when it backdates incoming external-navigation packets.
+SERIAL0_BAUD     10000000
+# This profile streams IMU-propagated LIO with its measurement timestamp.
+VISO_DELAY_MS    0
+# Local LIO measurement noise on the 1.63 kg model (m, m/s).
+VISO_POS_M_NSE   0.04
+VISO_VEL_M_NSE   0.11
+# EKF output predictor time constant in centiseconds on this live LIO feed.
+EK3_TAU_OUTPUT   10
+WP_SPD           8.0
+WP_ACC           8.0
+WP_JERK          30.0
+WP_RADIUS_M      0.5
+ATC_ANGLE_MAX    55.0
+# MINCO supplies a smooth acceleration reference. Keep tilt input shaping
+# responsive enough to follow its reversals around posts on this SITL frame.
+ATC_INPUT_TC     0.035
+ATC_ANG_RLL_P    10.0
+ATC_ANG_PIT_P    10.0
+ATC_RAT_RLL_P    0.16
+ATC_RAT_RLL_I    0.16
+ATC_RAT_RLL_D    0.005
+ATC_RAT_PIT_P    0.16
+ATC_RAT_PIT_I    0.16
+ATC_RAT_PIT_D    0.005
+ATC_RAT_YAW_P    0.35
+ATC_RAT_YAW_I    0.035
+PSC_NE_POS_P     2.6
+PSC_NE_VEL_P     4.2
+PSC_NE_VEL_I     0.9
+PSC_NE_VEL_D     0.12
+# Flight-log fit of horizontal drag acceleration per m/s of airspeed in
+# still air, using SITL attitude and native velocity derivatives.
+PSC_NE_VEL_FF    0.245
+PSC_NE_JERK      60.0
+PSC_D_POS_P      1.0
+PSC_D_VEL_P      3.0
+MOT_THST_HOVER   0.39
+MOT_THST_EXPO    0.65
+ATC_RATE_WPY_MAX  150.0

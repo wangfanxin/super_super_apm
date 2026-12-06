@@ -70,10 +70,11 @@ def load_calibration():
 def planner_profile(source, altitude_l):
     ground = number("REAL_GROUND_L_M")
     ceiling = number("REAL_CEILING_L_M")
-    radius = number("REAL_ROBOT_RADIUS_M", positive=True)
+    config = yaml.safe_load(SIM_PLANNER.read_text())
+    planner = config["super_planner"]
+    radius = number("REAL_ROBOT_RADIUS_M", planner["robot_r"], positive=True)
     if not ground + radius < altitude_l < ceiling - radius:
         raise ValueError("Mission height in the planning frame must clear both virtual planes by the robot radius")
-    config = yaml.safe_load(SIM_PLANNER.read_text())
     boundary = config["traj_opt"]["boundary"]
     speed = number("REAL_SPEED_MPS", boundary["max_vel"], positive=True)
     boundary.update(
@@ -81,7 +82,7 @@ def planner_profile(source, altitude_l):
         max_acc=number("REAL_ACCEL_MPS2", boundary["max_acc"], positive=True),
         max_jerk=number("REAL_JERK_MPS3", boundary["max_jerk"], positive=True),
     )
-    config["super_planner"].update(robot_r=radius, emergency_max_jerk=5.0)
+    planner["robot_r"] = radius
     rog = config["rog_map"]
     rog.update(virtual_ground_height=ground, virtual_ceil_height=ceiling)
     if source == "mocap":
@@ -195,11 +196,13 @@ def assemble(source, stage, out):
         commands["super"] = [
             sys.executable, str(ROOT / "bridge_nodes/thin/planner_source_super.py"),
             "--world", str(out / "waypoints_used.yaml"), "--calib-file", str(calib),
-            "--odom", odom, "--airborne-start", "--fcu-altitude",
+            "--odom", odom, "--airborne-start",
             "--trigger-topic", REAL_TRIGGER, "--cmd-topic", REAL_PVA,
             "--flight-speed", str(speed), "--super-config-dir", str(out),
             "--super-config", "planner_real.yaml",
         ]
+        if source == "mocap":
+            commands["super"].append("--fcu-altitude")
     commands["fcu_bridge"] = bridge
     return commands, configs
 

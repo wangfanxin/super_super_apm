@@ -12,7 +12,7 @@ tag=${TAG_PREFIX:-demo}
 sorties=${SORTIES:-1}
 attempts=${ATTEMPTS:-1}
 if [[ ${DRY_RUN:-0} = 1 ]]; then
-    printf 'world=%s config=%s sorties=%s attempts=%s\n' "$WORLD_NAME" "${SUPER_CONFIG:-super_planner_sitl_2ms.yaml}" "$sorties" "$attempts"
+    printf 'world=%s config=%s sorties=%s attempts=%s\n' "$WORLD_NAME" "${SUPER_CONFIG:-super_planner_sitl_4ms.yaml}" "$sorties" "$attempts"
     if [[ -n ${WAYPOINTS:-} ]]; then printf 'waypoints=%s\n' "$WAYPOINTS"; fi
     exit 0
 fi

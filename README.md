@@ -1,6 +1,6 @@
 # SUPER + Super-LIO + ArduPilot
 
-项目提供 Ubuntu/WSL2 避障仿真，以及 MID-360 LIO 和 LYG 动捕两套真机入口。默认仿真任务是 2 m/s 档、2.00 m 规划高度的密柱六边形，覆盖起飞、连续航点和降落。调整制动与重规划后复飞到达 8/8 航点、零接触，最小真值净空为 2.08 cm，第 7 段仍出现一次回退。100 m 密柱直道的零接触验收仍待完成。 [飞行记录](docs/VALIDATION.md)
+项目提供 Ubuntu/WSL2 避障仿真，以及 MID-360 LIO 和 LYG 动捕两套真机入口。SITL 默认在 2.00 m 高度飞密柱六边形，规划上限为 **4 m/s、6 m/s²、10 m/s³**。真机部署以 **2 m/s、5 m/s²、5 m/s³** 档为默认，MID-360 LIO 模式用实时雷达点云建图。 [地图与验收](docs/VALIDATION.md) · [真机调参速查](docs/HARDWARE.md#真机调参速查)
 
 | 文档 | 内容 |
 | --- | --- |
@@ -29,7 +29,7 @@ super_super_apm/
 │   ├── msgs/                记录和适配所用的 ROS 2 消息
 │   └── params/              SITL 飞控参数
 ├── hku_super/
-│   ├── config/              默认 2 m/s SUPER 规划配置
+│   ├── config/              SUPER 的 4 m/s 仿真默认档与 2 m/s 真机基线
 │   ├── super_planner/       A*、安全走廊、MINCO 及轨迹切换
 │   ├── rog_map/             局部占据图和膨胀层
 │   ├── mars_uav_sim/         SUPER 所用的 ROS 2 轨迹消息
@@ -108,12 +108,13 @@ make check
 
 ```bash
 make fly TAG=hex
+SUPER_CONFIG=super_planner_sitl_2ms.yaml make fly TAG=hex-2ms
 make demo TAG=hex-repeat
 make fly WORLD=corridor8x100_dense.yaml TAG=line
 make evidence TAG=hex-01-01
 ```
 
-`make fly` 默认飞一圈六边形，`make demo` 用同一配置飞两趟。每趟在 `.runs/missionA-<tag>-NN-AA/` 保存原始记录、评分、运行时地图和规划配置。打开 `figures/index.html` 查看 11 张图。图中同时有实际下发的规划参考、实飞真值和名义航点直连。批量运行及各地图的结果见[验证文档](docs/VALIDATION.md)。
+`make fly` 默认用 4 m/s 档飞一圈六边形，`make demo` 用同一配置飞两趟。每趟在 `.runs/missionA-<tag>-NN-AA/` 保存原始记录、评分、运行时地图和规划配置。打开 `figures/index.html` 查看 11 张图。图中同时有实际下发的规划参考、实飞真值和名义航点直连。批量运行及各地图的结果见[验证文档](docs/VALIDATION.md)。
 
 ## 4. 真机入口
 

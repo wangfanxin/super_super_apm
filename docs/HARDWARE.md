@@ -5,7 +5,7 @@
 | [lio_real_deploy](../lio_real_deploy/run.sh) | MID-360 点云和内置 IMU → Super-LIO → 机体里程计与去畸变世界系点云 → ROG-Map | `/lio/robo/odom`、`/lio/cloud_world`，以及旧机架的 MID-360 安装与 IMU 配置起点 |
 | [mocap_real_deploy](../mocap_real_deploy/run.sh) | LYG 动捕刚体 → 机体里程计；已登记的障碍标记 → 静态球形点云 → ROG-Map | LuMoSDK 的 TCP/ZeroMQ 数据、刚体 ID、旧 MAVLink 发送脚本的轴向约定 |
 
-两条链路共用 SUPER、ROG-Map 和 MAVLink 桥。动捕可独立运行，无需接 MID-360。旧 EGO 规划器、起飞脚本和两个旧 MAVLink 发送程序无需启动。工程保留 `MODE=sim` 用于已验证的 2 m/s SITL。[架构](ARCHITECTURE.md) · [仿真记录](VALIDATION.md)
+两条真机链路共用 SUPER、ROG-Map 和 MAVLink 桥。使用 MID-360 实时避障时选 `MODE=real REAL_SOURCE=lio`。真机规划继承 2 m/s 仿真档。平时运行 `make fly` 使用 4 m/s 档，做真机同档对照时用 `SUPER_CONFIG=super_planner_sitl_2ms.yaml make fly`。 [架构](ARCHITECTURE.md) · [仿真记录](VALIDATION.md)
 
 ## 1. 在 Orin NX 构建
 
@@ -78,7 +78,7 @@ MID-360 LIO 和 LYG 共用 SUPER 规划参数。现场项填对应部署目录�
 
 | 参数 | 修改位置和当前值 | 意义 |
 | --- | --- | --- |
-| `REAL_ROBOT_RADIUS_M` → `super_planner.robot_r` | 对应的 `site.env`，真机必填，单位 m。默认 SITL YAML 为 0.25 m | SUPER 用于安全走廊及轨迹机体净空检查的包络半径。以规划中心到最远旋翼外缘或护圈的实测距离为起点，结合定位和跟踪误差留余量。若 34 cm 是完整外包正方形的边长，以其中心为原点时的几何外接半径约 0.240 m。 |
+| `REAL_ROBOT_RADIUS_M` → `super_planner.robot_r` | 对应的 `site.env`，留空沿用 2 m/s 仿真档的 **0.25 m** | SUPER 用于安全走廊及轨迹机体净空检查的包络半径。以规划中心到最远旋翼外缘或护圈的实测距离为起点，结合定位和跟踪误差留余量。若 34 cm 是完整外包正方形的边长，以其中心为原点时的几何外接半径约 0.240 m。 |
 | `rog_map.resolution` | 共用规划 YAML，0.05 m | 原始占据体素边长，影响障碍细节、地图计算量及净空检查的空间粒度。 |
 | `rog_map.inflation_resolution`、`inflation_step`、`one_step_diagonals` | 共用规划 YAML，0.10 m、1、`false` | 膨胀层体素边长、膨胀步数和一步膨胀是否包含斜邻格。目前占据格向六个轴向邻格各扩一步，标称方向距离 0.10 m。膨胀网格和机体半径在不同检查中使用，实际可通过宽度还受离散网格对齐影响。 |
 | `rog_map.unk_inflation_en`、`unk_inflation_step` | 共用规划 YAML，`false`、0 | 单独控制未知区域的膨胀。前方未知区域限速和障碍遮挡检查还有各自的判定。 |
@@ -96,17 +96,23 @@ MID-360 LIO 和 LYG 共用 SUPER 规划参数。现场项填对应部署目录�
 | `REAL_SPEED_MPS` → `traj_opt.boundary.max_vel` | 对应的 `site.env`，默认 **2.0 m/s** | SUPER 的轨迹速度上限，也用来生成连续过点的速度参考。 |
 | `REAL_ACCEL_MPS2` → `traj_opt.boundary.max_acc` | 同一份 `site.env`，默认 **5.0 m/s²** | MINCO 正常轨迹的线加速度约束。 |
 | `REAL_JERK_MPS3` → `traj_opt.boundary.max_jerk` | 同一份 `site.env`，默认 **5.0 m/s³** | MINCO 正常轨迹的加加速度约束，限制加速度变化的快慢。 |
-| `super_planner.emergency_max_jerk` | `setup/real_session.py` 的 `planner_profile()`，**5.0 m/s³** | 常规制动无法满足当前净空时，应急停车轨迹搜索使用的 jerk 上限。 |
-| `super_planner.yaw_dot_max`、`yaw_tangent_tracking` | 共用规划 YAML，3.0 rad/s、`true` | SUPER 航向轨迹的参考角速度尺度及沿轨迹切向跟随设置。飞控的实际转向能力需从航向参考与实测日志核对。 |
+| `super_planner.emergency_max_jerk` | 2 m/s 规划 YAML，**30.0 m/s³** | 常规制动无法满足当前净空时，应急停车轨迹搜索使用的 jerk 上限。正常轨迹仍用表中的 5.0 m/s³。实机响应由飞控限制和机体能力决定。 |
+| `super_planner.yaw_dot_max`、`yaw_tangent_tracking` | 2 m/s 与 4 m/s 规划 YAML 均为 **3.0 rad/s**、`true` | 用规划速度的水平切向生成航向。插值节点之间按 `0.65 × yaw_dot_max × Δt` 限制角度步进，约合 112°/s。多项式在节点之间的瞬时斜率可能更高。飞控接收的是航向角，MAVLink 掩码屏蔽了 `yaw_rate`。 |
 | `super_planner.perception_unknown_ratio`、`perception_slow_vel` | 共用规划 YAML，0.80、0.90 m/s | 前视采样的未知比例超阈值或侧向余量不足时，限速取任务上限与 0.90 m/s 的较小值。 |
 | `fsm.replan_rate`、`super_planner.replan_time_limit`、`replan_forward_dt` | 共用规划 YAML，10 Hz、0.12 s、0.15 s | 分别是重规划请求频率、求解预算和轨迹接续前视时间。用 Orin 实测耗时及 PVA 下发间隔核对接续余量。 |
 | 实际起飞质量、`PSC_*`、`ATC_*`、`EK3_SRCn_*`、`VISO_DELAY_MS` | 称量实机，并查看飞控的当前参数和 DataFlash。共用规划 YAML 的 `traj_opt.flatness.mass` 为 1.63 kg | 位置与姿态跟踪、EKF 定位源和外部导航延迟分别由真机飞控配置。仓库 `fcu_interface/params/` 存的是 SITL 参数。 |
 
 LIO 和动捕的现场配置均可按需填写这三项。变量缺省或留空时，按共用 2 m/s 规划 YAML 取默认值。已有 `site.env` 中的显式值优先，例如旧文件里的 `REAL_SPEED_MPS=0.5` 仍按 0.5 m/s 规划。重新启动 `mission` 后，在本次 `planner_real.yaml` 的 `traj_opt.boundary` 核对有效值。
 
+LIO 真机和 2 m/s SITL 共用中间航点的 0.36 m 到达判定、0.34/0.55 m 过点窗口和定位高度来源。真机任务由人工起飞后授权，终点按 0.25 m 到达公差和 0.30 m/s 收尾速度等待接管。现场任务高度、虚拟上下界和坐标标定来自现场配置，MAVLink 串口发送以真机的 20 Hz 配置运行。 [航点调度](../bridge_nodes/thin/planner_source_super.py) · [飞控桥接](../bridge_nodes/mavlink/bridge_node.py)
+
+APM 由飞手在实际固件上调节。参考项包括 `WP_ACC`、`WP_JERK`、GUIDED 航向目标速率 `ATC_RATE_WPY_MAX`、航向加速度 `ATC_ACC_Y_MAX` 及航向 PID。历史 4 m/s SITL 的 `ATC_RATE_WPY_MAX=150°/s` 属于仿真飞控的参数覆盖。真机启动脚本只发送导航和任务指令。 [4 m/s SITL 飞控参考](../fcu_interface/params/guided_limits_pva_4ms_pos26_yaw150.parm) · [ArduPilot GUIDED 指令](https://ardupilot.org/dev/docs/copter-commands-in-guided-mode.html) · [ArduPilot Copter 参数](https://ardupilot.org/copter/docs/parameters.html)
+
 [LIO 现场模板](../lio_real_deploy/site.env.example) · [动捕现场模板](../mocap_real_deploy/site.env.example) · [真机约束覆盖](../setup/real_session.py) · [SUPER 轨迹边界](../hku_super/config/super_planner_sitl_2ms.yaml) · [ArduPilot EKF 数据源](https://ardupilot.org/copter/docs/common-ekf-sources.html)
 
 ### MID-360 Super-LIO
+
+飞行中的障碍来自 MID-360 实时扫描。Super-LIO 把去畸变世界系点云送到 `/lio/cloud_world`，ROG-Map 用 `/lio/odom` 的雷达原点做射线更新，用 `/lio/robo/odom` 的机体位姿移动局部地图。2 m/s 配置使用 `load_pcd_en: false` 和 `raycasting.enable: true`。 [实时建图配置](../hku_super/config/super_planner_sitl_2ms.yaml)
 
 先看共用配置 `slam/config/livox_360.yaml`，再看真机覆盖 `slam/config/livox_360_real.yaml`。只给某台机器改参数时，可把默认真机覆盖文件另存一份，按相同 ROS YAML 结构添加需要覆盖的键，并在 LIO 的 `site.env` 里用 `REAL_LIO_CONFIG` 指向这份文件。 [共用配置](../slam/config/livox_360.yaml) · [真机覆盖](../slam/config/livox_360_real.yaml)
 

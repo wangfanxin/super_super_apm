@@ -1,6 +1,6 @@
 # SITL 地图、验收与复现
 
-交付用例是 `forest_hex20_dense.yaml` 的 **2 m/s 六边形密柱环线**。飞行入口使用同一个 SUPER 配置、1.63 kg 仿真机体和 LIO 外部导航。100 m 密柱直道是单独的避障回归用例，也生成评分和图册。
+默认用例是 `forest_hex20_dense.yaml` 的 **4 m/s 密柱六边形**。真机用的 2 m/s 档也可在 SITL 中显式选择。矩形、100 m 密柱直道和随机种子按各自运行结果评分。
 
 ## 重飞与无飞行检查
 
@@ -13,6 +13,7 @@ bash scripts/check_static.sh
 
 make demo TAG=hex-verify
 make fly WORLD=forest_hex20_dense.yaml TAG=hex-single
+SUPER_CONFIG=super_planner_sitl_2ms.yaml make fly TAG=hex-2ms
 make fly WORLD=forest_rect14x10_dense.yaml TAG=rect-check
 LEG_TIMEOUT_S=105 TIMEOUT_S=240 make fly WORLD=corridor8x100_dense.yaml TAG=line-check
 ```
@@ -39,6 +40,15 @@ make fly WORLD=forest_hex20_dense_seed42.yaml TAG=hex-seed42
 显式指定 `--seed` 会另存 `_seed42.yaml` 等文件。省略种子按发布配置生成，已有同名文件会被改写。新密图种子需要另验，`forest_hex12.yaml` 为地图生成器提供几何模板。
 
 ## 评分与图册
+
+4 m/s 默认入口复验使用图册归档的 **4/6/10** 规划配置及对应 SITL 飞控覆盖。默认地图 `20261253` 和图册种子 `20261255` 的复飞均完成 8/8 航点并落地，两趟均有柱体接触。
+
+| 4 m/s 复飞地图 | 水平均速 | 最小机体净空 |
+| --- | ---: | ---: |
+| `20261253`（默认） | 1.92 m/s | −24.45 cm |
+| `20261255`（历史图册用种子） | 1.87 m/s | −4.86 cm |
+
+历史图册种子 `20261255` 的零接触记录来自同一规划档的一次独立飞行。 [图册](../README.md#7-4-ms-零接触飞行图册)
 
 默认每个运行目录是 `.runs/missionA-<标签>-<趟次>-<尝试>/`，也能用 `LIO_LOGS` 指定输出位置。每次保留 `world_used.yaml`、`planner_used.yaml` 和带输入摘要的 `manifest.json`，复算时使用飞行实际存档的世界。重算和重新出图的命令如下。
 

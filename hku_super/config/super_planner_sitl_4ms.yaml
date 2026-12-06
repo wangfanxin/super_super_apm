@@ -1,0 +1,184 @@
+# Common 2 m/s SITL planner profile. Use a sliding local map and retain the
+# configured mission goal while generating bounded local trajectories.
+# Schedule the splice later than the allowed computation budget.
+fsm:
+  click_goal_en: true
+  click_goal_topic: /planning/click_goal
+  click_height: -10.0
+  click_yaw_en: true
+  replan_rate: 10.0
+  cmd_topic: /planning/pos_cmd
+  mpc_cmd_topic: /planning_cmd/poly_traj
+  timer_en: true
+super_planner:
+  guide_cache_en: false
+  handover_policy: splice
+  fixed_goal_altitude: true
+  stop_at_trajectory_end: true
+  perception_slow_vel: 0.9
+  perception_unknown_ratio: 0.80
+  debug_audit_period_s: 0.0
+  traj_clearance_check_mode: 2
+  traj_clearance_dt: 0.05
+  # Only when a newly observed obstacle rules out a 5 m/s^3 cruise stop.
+  # Matches the GUIDED position controller's WP_JERK limit.
+  emergency_max_jerk: 30.0
+  guide_cache_max_age: 1.0
+  backup_traj_en: false
+  detailed_log_en: false
+  visualization_en: false
+  use_fov_cut: false
+  print_log: false
+  visual_process: false
+  frontend_in_known_free: false
+  goal_yaw_en: false
+  goal_pva_en: true
+  corridor_bound_dis: 0.56
+  corridor_line_max_length: 1.0
+  safe_corridor_line_max_length: 6.0
+  iris_iter_num: 2
+  obs_skip_num: 2
+  replan_forward_dt: 0.15
+  replan_time_limit: 0.12
+  planning_horizon: 12.0
+  sensing_horizon: -1
+  receding_dis: 1.0
+  # CIRI radius. Use the model's approximate 0.225 m rotor reach plus half
+  # a 0.05 m voxel face. A* uses 0.10 m inflation on the coarser grid.
+  robot_r: 0.25
+  yaw_dot_max: 3.0
+  yaw_tangent_tracking: true
+  mpc_horizon: 15
+  astar_time_limit: 0.12
+traj_opt:
+  switch:
+    save_log_en: false
+    print_optimizer_log: false
+  boundary:
+    max_vel: 4.0
+    max_acc: 6.0
+    max_jerk: 10.0
+    max_omg: 2.5
+    max_acc_thr: 17.0
+    min_acc_thr: 6.0
+    penna_margin: 0.05
+  exp_traj:
+    pos_constraint_type: 1
+    energy_cost_type: 4
+    block_energy_cost: false
+    opt_accuracy: 5.0e-06
+    scale_factor: 1.0
+    integral_reso: 15
+    smooth_eps: 0.01
+    penna_t: 10000000.0
+    penna_pos: 5000000000.0
+    # Prefer the middle of the existing legal corridor at each sample.
+    corridor_center_weight: 45.0
+    penna_vel: 500000000.0
+    penna_acc: 500000000.0
+    penna_jerk: 50000000.0
+    penna_attract: 500000000.0
+    penna_omg: -1
+    penna_thr: -1
+  backup_traj:
+    uniform_time_en: true
+    pos_constraint_type: 2
+    piece_num: 2
+    energy_cost_type: 4
+    block_energy_cost: true
+    opt_accuracy: 1.0e-05
+    scale_factor: 1.0
+    integral_reso: 12
+    smooth_eps: 0.01
+    penna_t: 100.0
+    penna_ts: 10000000.0
+    penna_pos: 10000000000.0
+    penna_vel: 100000000.0
+    penna_acc: 100000000.0
+    penna_jerk: -1000000.0
+    penna_omg: -1
+    penna_thr: -1
+  flatness:
+    mass: 1.63
+    dh: 0.35
+    dv: 0.35
+    cp: 0.001
+    v_eps: 0.0001
+    grav: 9.81
+astar:
+  map_voxel_num:
+  - 480
+  - 480
+  - 60
+  visual_process: false
+  allow_diag: true
+  heu_type: 2
+  debug_visualization_en: false
+rog_map:
+  resolution: 0.05
+  inflation_resolution: 0.1
+  inflation_step: 1
+  one_step_diagonals: false
+  unk_inflation_en: false
+  unk_inflation_step: 0
+  map_size:
+  - 24
+  - 24
+  - 6
+  fix_map_origin:
+  - 0
+  - 0
+  - 2.0
+  frontier_extraction_en: false
+  # ROG-Map aligns these planes to its voxels and applies its inflation margin.
+  virtual_ceil_height: 3.15
+  virtual_ground_height: 0.65
+  load_pcd_en: false
+  map_sliding:
+    enable: true
+    threshold: 2.5
+  esdf:
+    enable: false
+    resolution: 0.1
+    local_update_box:
+    - 5
+    - 5
+    - 3
+  ros_callback:
+    enable: true
+    cloud_topic: /lio/cloud_world
+    odom_topic: /lio/robo/odom
+    ray_origin_odom_topic: /lio/odom
+    odom_timeout: 0.5
+  visualization:
+    enable: false
+    use_dynamic_reconfigure: false
+    time_rate: 2
+    frame_rate: 0
+    range:
+    - 15
+    - 15
+    - 4
+    frame_id: world
+    pub_unknown_map_en: false
+  intensity_thresh: -10
+  point_filt_num: 1
+  raycasting:
+    enable: true
+    batch_update_size: 1
+    local_update_box:
+    - 100
+    - 100
+    - 5
+    ray_range:
+    - 0.5
+    - 100
+    p_min: 0.12
+    # At the configured prior and thresholds, a fresh voxel takes 11
+    # uncompeted ray traversals to become free (.49 took 22).
+    p_miss: 0.48
+    p_free: 0.499
+    p_occ: 0.85
+    p_hit: 0.9
+    p_max: 0.98
+    unk_thresh: 1.0
