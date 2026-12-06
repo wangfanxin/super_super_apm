@@ -33,13 +33,35 @@ using namespace super_utils;
 
 namespace super_planner {
     namespace {
+        struct HorizontalMotion {
+            double speed_floor;
+            double rms_jerk;
+        };
+
+        HorizontalMotion sampleHorizontalMotion(const Trajectory &trajectory, double first, double duration) {
+            constexpr double sample_dt = 0.05;
+            const int intervals = static_cast<int>(std::ceil(duration / sample_dt));
+            double speed_floor_squared = std::numeric_limits<double>::infinity();
+            double jerk_sum_squared = 0.0;
+            for (int i = 0; i <= intervals; ++i) {
+                const double t = first + duration * i / intervals;
+                speed_floor_squared = std::min(speed_floor_squared, trajectory.getVel(t).head<2>().squaredNorm());
+                const double weight = (i == 0 || i == intervals) ? 0.5 : 1.0;
+                jerk_sum_squared += weight * trajectory.getJer(t).head<2>().squaredNorm();
+            }
+            return {std::sqrt(speed_floor_squared), std::sqrt(jerk_sum_squared / intervals)};
+        }
+
         double firstBlockedBodySample(const rog_map::ROGMap &map, const Config &cfg,
                                       const Trajectory &trajectory, double first, double last,
-                                      GridType *block_type = nullptr) {
+                                      GridType *block_type = nullptr, bool check_shadow = true,
+                                      bool *observed_centerline = nullptr) {
             const double step = std::max(1e-3, std::min(cfg.sample_traj_dt, cfg.traj_clearance_dt));
             const int intervals = std::max(1, static_cast<int>(std::ceil((last - first) / step)));
             const double radius = std::max(0.0, cfg.robot_r - 1e-9);
             const double radius_squared = radius * radius;
+            const Vec3f start = trajectory.getPos(first);
+            const bool departing = (trajectory.getPos(last) - start).head<2>().squaredNorm() > 1e-8;
             for (int sample = 0; sample <= intervals; ++sample) {
                 const double time = first + (last - first) * static_cast<double>(sample) / intervals;
                 const Vec3f p = trajectory.getPos(time);
@@ -48,6 +70,9 @@ namespace super_planner {
                 }
                 Vec3i center;
                 map.probMapPosToGlobalIndex(p, center);
+                if (observed_centerline && *observed_centerline) {
+                    *observed_centerline = map.getGridType(center) == GridType::KNOWN_FREE;
+                }
                 Vec3f center_position;
                 map.probMapGlobalIndexToPos(center, center_position);
                 const Vec3f relative_position = p - center_position;
@@ -57,7 +82,11 @@ namespace super_planner {
                     }
                     Vec3i cell = center + neighbor.index;
                     const auto type = map.getGridType(cell);
-                    if (type == GridType::OCCUPIED || type == GridType::OUT_OF_MAP) {
+                    const bool occluded = check_shadow && cfg.fixed_goal_altitude && neighbor.index.z() == 0 &&
+                        type == GridType::UNKNOWN && map.isUnknownUnderObstacle(cell, 2.0 * (cfg.robot_r + cfg.resolution)) &&
+                        (!departing || !path_search::Astar::leavesInitialShadow(
+                            map, cell, start, p, trajectory.getVel(time), radius));
+                    if (type == GridType::OCCUPIED || type == GridType::OUT_OF_MAP || occluded) {
                         if (block_type) {
                             *block_type = type;
                         }
@@ -295,6 +324,7 @@ namespace super_planner {
                                const Vec3f &via_p,
                                const bool &has_via) {
         std::lock_guard<std::mutex> guard(replan_lock_);
+        last_preference_hold_time_ = -1.0;
         latest_replan.reset();
         latest_replan.setGoal(goal_p, goal_yaw, robot_state_);
         if (robot_state_.rcv == false) {
@@ -331,7 +361,8 @@ namespace super_planner {
                 if (std::isfinite(yaw) && map_ptr_->insideLocalMap(end) &&
                     map_ptr_->getGridType(end) != GridType::OCCUPIED &&
                     (cfg_.traj_clearance_check_mode < 2 ||
-                     !std::isfinite(firstBlockedBodySample(*map_ptr_, cfg_, cmd_traj_info_.posTraj(), duration, duration))) &&
+                     !std::isfinite(firstBlockedBodySample(*map_ptr_, cfg_, cmd_traj_info_.posTraj(), duration, duration,
+                                                           nullptr, false))) &&
                     (!cfg_.fixed_goal_altitude || std::abs(end.z() - goal_p.z()) < 1e-6)) {
                     start = end;
                     held_yaw_ = yaw;
@@ -483,6 +514,9 @@ namespace super_planner {
             stopping_horizon = cfg_.replan_forward_dt + brake_time;
             blocked = firstBlockedBodySample(*map_ptr_, cfg_, cmd_traj_info_.posTraj(), elapsed, old_duration);
         }
+        if (gi_.new_goal || std::isfinite(blocked)) {
+            last_preference_hold_time_ = -1.0;
+        }
         const auto recover = [&](RET_CODE otherwise) {
             if (!std::isfinite(blocked)) {
                 return otherwise;
@@ -507,6 +541,7 @@ namespace super_planner {
             Trajectory stop_yaw = brakingTrajectory(cmd_traj_info_.getYawState(time), duration);
             ExpTraj braking;
             braking.setTrajectory(now, stop, stop_yaw);
+            braking.setRecoveryStopTime(0.0);
             cmd_traj_info_.setTrajectory(braking);
             last_exp_traj_info_ = std::move(braking);
             if (brake_committed) {
@@ -518,13 +553,13 @@ namespace super_planner {
             return recover(FAILED);
         }
 
-        // A recovery stop has no corridor. When its remaining path is clear,
-        // let the braking acceleration settle before splicing a new route.
-        // If the stop becomes blocked, search from the splice without retaining its guide.
-        const bool recovering = cfg_.traj_clearance_check_mode >= 2 && last_exp_traj_info_.getSFCSize() == 0;
-        if (recovering && !std::isfinite(blocked) && old_duration - elapsed > cfg_.replan_forward_dt) {
-            return NO_NEED;
-        }
+        // A corridor-backed fallback can also end in a recovery stop. Search
+        // from the committed splice PVA, without reusing the braking suffix as a guide.
+        const double recovery_stop = last_exp_traj_info_.getRecoveryStopTime();
+        const bool recovering = cfg_.traj_clearance_check_mode >= 2 && recovery_stop >= 0.0;
+        const bool taking_over_clear_brake = recovering && !std::isfinite(blocked) &&
+            old_duration - elapsed > cfg_.replan_forward_dt &&
+            decision_time + cfg_.replan_forward_dt >= last_exp_traj_info_.getStartWallTime() + recovery_stop;
 
         // Finish a clear, imminent passage on the committed trajectory. An
         // unrelated re-optimization here can replace the last turn by a loop.
@@ -539,12 +574,14 @@ namespace super_planner {
             return NO_NEED;
         }
 
-        // Let a newly committed same-leg reference execute before changing the
-        // guide again. Check the braking horizon every tick and bypass the
-        // interval for a new goal or a newly occupied prefix.
+        // Let a newly committed or explicitly retained same-leg reference run
+        // before solving again. Clearance is still checked on every tick.
         const double commit_interval = 2.0 * cfg_.replan_forward_dt;
-        if (cfg_.fixed_goal_altitude && !gi_.new_goal && !std::isfinite(blocked) &&
-            elapsed < commit_interval && old_duration - elapsed > commit_interval) {
+        const bool just_committed = cfg_.fixed_goal_altitude && elapsed < commit_interval;
+        const bool just_retained = last_preference_hold_time_ >= old_start &&
+                                   decision_time - last_preference_hold_time_ < commit_interval;
+        if (!gi_.new_goal && !std::isfinite(blocked) && (just_committed || just_retained) &&
+            old_duration - elapsed > commit_interval) {
             return NO_NEED;
         }
 
@@ -554,6 +591,9 @@ namespace super_planner {
         RET_CODE exp_ret_code = generateExpTraj(last_exp_traj_info_, exp_traj_info, recovering || std::isfinite(blocked));
         time_consuming_[GENERATE_EXP_TRAJ] = t_exp.stop();
 
+        if (taking_over_clear_brake && exp_ret_code != SUCCESS) {
+            return NO_NEED;
+        }
         if (exp_ret_code == FAILED) {
             ros_ptr_->warn(" -- [SUPER] in [ReplanOnce]: GenerateExpTrajectory failed, force return");
             return recover(FAILED);
@@ -575,17 +615,76 @@ namespace super_planner {
             return recover(NO_NEED);
         }
 
-        // As the passage approaches, accept refinements that preserve progress.
-        // A clear committed passage takes priority over a much later candidate.
         const double candidate_passage = exp_traj_info.getGoalPassageTime();
-        if (cfg_.traj_clearance_check_mode >= 2 && !gi_.new_goal && !std::isfinite(blocked) &&
-            hasCommittedGoalPassage() && goal_passage - elapsed <= 2.0 * passage_window &&
-            candidate_passage >= 0.0) {
-            const double delay = (exp_traj_info.getStartWallTime() - old_start) +
-                                 candidate_passage - goal_passage;
-            if (delay > cfg_.replan_forward_dt) {
-                ros_ptr_->info(" -- [SUPER] GOAL-PVA: kept the clear passage instead of delaying it by {:.2f} s.", delay);
+        if (taking_over_clear_brake) {
+            const auto &candidate = exp_traj_info.posTraj();
+            const double old_stop_on_candidate = old_start + old_duration - exp_traj_info.getStartWallTime();
+            const double candidate_end = candidate.getTotalDuration();
+            const bool reaches_goal = exp_traj_info.connectedToGoal() &&
+                (!requiresGoalPassage(gi_.goal_v, gi_.goal_a) || candidate_passage >= 0.0);
+            // An incomplete detour must still be moving past the old stop time,
+            // and take the vehicle beyond the position where it would have stopped.
+            const bool extends_past_stop = candidate_end > old_stop_on_candidate + cfg_.replan_forward_dt &&
+                candidate.getVel(old_stop_on_candidate).norm() * cfg_.replan_forward_dt >= cfg_.resolution &&
+                (candidate.getPos(candidate_end) - cmd_traj_info_.getPos(old_duration)).norm() >= 2.0 * cfg_.resolution;
+            if (exp_traj_info.getRecoveryStopTime() >= 0.0 || (!reaches_goal && !extends_past_stop)) {
                 return NO_NEED;
+            }
+        }
+        // Compare two checked passages for the same goal. A new mission target
+        // or an occupied incumbent always goes through the regular safety logic.
+        bool candidate_needs_clearance_refresh = taking_over_clear_brake;
+        if (cfg_.traj_clearance_check_mode >= 2 && !gi_.new_goal && !recovering &&
+            !std::isfinite(blocked) && hasCommittedGoalPassage() && candidate_passage >= 0.0) {
+            const double old_goal_time = last_exp_traj_info_.getStartWallTime() + goal_passage;
+            const double old_passage = old_goal_time - old_start;
+            const double candidate_start = exp_traj_info.getStartWallTime();
+            const double splice_time = candidate_start + cfg_.replan_forward_dt;
+            const double delay = candidate_start + candidate_passage - old_goal_time;
+            const double window = std::min(1.0, std::min(old_goal_time, candidate_start + candidate_passage) - splice_time);
+            if (old_passage > elapsed && old_passage <= old_duration && splice_time < old_goal_time &&
+                ros_ptr_->getSimTime() < splice_time && replan_total_t.stop() <= cfg_.replan_time_limit) {
+                TimeConsuming compare_t("trajectory preference", false);
+                bool keep_incumbent = delay > cfg_.replan_forward_dt;
+                const bool protect_near_passage = keep_incumbent && old_passage - elapsed <= 2.0 * passage_window;
+                if (std::abs(delay) <= cfg_.replan_forward_dt && window >= 0.5) {
+                    // Sample the same future wall-clock interval, before either
+                    // passage and its appended stopping tail.
+                    constexpr double speed_margin = 0.10;
+                    constexpr double jerk_margin = 0.25;
+                    const auto old_motion = sampleHorizontalMotion(cmd_traj_info_.posTraj(), splice_time - old_start, window);
+                    const auto new_motion = sampleHorizontalMotion(exp_traj_info.posTraj(), cfg_.replan_forward_dt, window);
+                    const double speed_gain = new_motion.speed_floor - old_motion.speed_floor;
+                    const double jerk_gain = old_motion.rms_jerk - new_motion.rms_jerk;
+                    const bool improves_speed = speed_gain >= speed_margin && jerk_gain >= -jerk_margin;
+                    const bool improves_jerk = jerk_gain >= jerk_margin && speed_gain >= -speed_margin;
+                    keep_incumbent = !improves_speed && !improves_jerk;
+                    const double compare_us = 1e6 * compare_t.stop();
+                    ros_ptr_->info(" -- [SUPER] TRAJ-PREFERENCE: speed floor change {:+.2f} m/s, "
+                                   "jerk RMS reduction {:+.2f} m/s^3, comparison {:.1f} us.",
+                                   speed_gain, jerk_gain, compare_us);
+                }
+                if (keep_incumbent) {
+                    // ROG-Map can update while the candidate is being solved.
+                    // Refresh clearance only when the comparison would veto a switch.
+                    TimeConsuming clearance_t("retained trajectory clearance", false);
+                    const double now_relative = std::clamp(ros_ptr_->getSimTime() - old_start, elapsed, old_duration);
+                    bool observed_centerline = true;
+                    blocked = firstBlockedBodySample(*map_ptr_, cfg_, cmd_traj_info_.posTraj(), now_relative, old_duration,
+                                                     nullptr, true, &observed_centerline);
+                    candidate_needs_clearance_refresh = std::isfinite(blocked);
+                    const double clearance_ms = 1e3 * clearance_t.stop();
+                    if (!std::isfinite(blocked) && (observed_centerline || protect_near_passage)) {
+                        last_preference_hold_time_ = decision_time;
+                        ros_ptr_->info(" -- [SUPER] TRAJ-PREFERENCE: kept clear trajectory (candidate passage delay "
+                                       "{:+.2f} s, clearance {:.2f} ms).", delay, clearance_ms);
+                        return NO_NEED;
+                    }
+                    if (!std::isfinite(blocked)) {
+                        ros_ptr_->info(" -- [SUPER] TRAJ-PREFERENCE: no veto on unobserved centerline (clearance {:.2f} ms).",
+                                       clearance_ms);
+                    }
+                }
             }
         }
 
@@ -602,6 +701,12 @@ namespace super_planner {
             std::cout << " -- [SUPER] COMMIT sim=" << ros_ptr_->getSimTime() << " " << where
                       << " splice_at=" << (cmd_traj_info_.getStartWallTime() + cfg_.replan_forward_dt) << " total=" << T
                       << " end=(" << e.transpose() << ") backup_rc=" << backup_rc << std::endl;
+            if (taking_over_clear_brake) {
+                const double splice_time = cmd_traj_info_.getStartWallTime() + cfg_.replan_forward_dt;
+                ros_ptr_->info(" -- [SUPER] BRAKE-HANDOVER: detour spliced at {:.3f}, {:.2f} m/s, {:.2f} s before the old stop.",
+                               splice_time, cmd_traj_info_.posTraj().getVel(cfg_.replan_forward_dt).norm(),
+                               old_start + old_duration - splice_time);
+            }
         };
         const auto can_commit = [&]() {
             // WHTF-REPLAN-TIME-LIMIT: compute time and the splice deadline are independent.
@@ -618,15 +723,24 @@ namespace super_planner {
             if (cfg_.traj_clearance_check_mode >= 2) {
                 const double now_relative = std::max(0.0, ros_ptr_->getSimTime()
                                                            - exp_traj_info.getStartWallTime());
+                const double checked_end = candidate_needs_clearance_refresh ? exp_traj_info.getTotalDuration()
+                                                                             : cfg_.replan_forward_dt;
                 const double occupied_time = firstBlockedBodySample(
-                    *map_ptr_, cfg_, exp_traj_info.posTraj(), now_relative, cfg_.replan_forward_dt);
+                    *map_ptr_, cfg_, exp_traj_info.posTraj(), now_relative, checked_end);
                 if (std::isfinite(occupied_time)) {
-                    blocked = exp_traj_info.getStartWallTime() + occupied_time - old_start;
-                    ros_ptr_->warn(" -- [SUPER] COMMITTED-PREFIX: refused to re-use occupied trajectory.");
+                    if (occupied_time <= cfg_.replan_forward_dt) {
+                        blocked = exp_traj_info.getStartWallTime() + occupied_time - old_start;
+                        ros_ptr_->warn(" -- [SUPER] COMMITTED-PREFIX: refused to re-use occupied trajectory.");
+                    } else if (taking_over_clear_brake) {
+                        ros_ptr_->warn(" -- [SUPER] BRAKE-HANDOVER: detour became occupied before commit.");
+                    } else {
+                        ros_ptr_->warn(" -- [SUPER] TRAJ-PREFERENCE: candidate became occupied before commit.");
+                    }
                     return false;
                 }
             }
-            return true;
+            return !candidate_needs_clearance_refresh || (ros_ptr_->getSimTime() < splice_wt &&
+                                                          replan_total_t.stop() <= cfg_.replan_time_limit);
         };
         if (!cfg_.backup_traj_en) {
             if (!can_commit()) {
@@ -799,6 +913,7 @@ namespace super_planner {
 
         // use hot init or not, just prepare a guide path, a guide t, init and fina state and sfc for exp traj opt
         StatePVAJ pos_init_state, pos_fina_state;
+        double recovery_stop_time = -1.0;
         bool used_general_bc = false;   ///< WHTF-GENERAL-BC (patch 17) -- for the zero-start retry below
         PolytopeVec sfc;
         vec_Vec3f guide_path;
@@ -1426,18 +1541,52 @@ namespace super_planner {
             bool_ret_code = cg_ptr_->SearchPolytopeOnPath(guide_path, sfc, shifted_sfc_start_pt_,
                                                           cfg_.use_fov_cut, allow_straight_corridor, &last_covered,
                                                           cfg_.fixed_goal_altitude);
-            if (!bool_ret_code && cfg_.fixed_goal_altitude && cfg_.stop_at_trajectory_end &&
-                last_covered > 0 && (guide_path[last_covered] - guide_path.front()).norm() >= 0.4) {
-                // The later corridor may fail in a narrow gap. Keep a safe stop
-                // within the part CIRI could build while the map keeps updating.
-                vec_Vec3f prefix(guide_path.begin(), guide_path.begin() + last_covered + 1);
-                bool_ret_code = cg_ptr_->SearchPolytopeOnPath(prefix, sfc, shifted_sfc_start_pt_,
-                                                              cfg_.use_fov_cut, true, nullptr, cfg_.fixed_goal_altitude);
+            if (!bool_ret_code && cfg_.fixed_goal_altitude && cfg_.stop_at_trajectory_end) {
+                size_t prefix_end = last_covered;
+                if (prefix_end > 0 && (guide_path[prefix_end] - guide_path.front()).norm() >= 0.4) {
+                    // A later corridor can fail while an earlier section still has room to stop.
+                    const vec_Vec3f prefix(guide_path.begin(), guide_path.begin() + prefix_end + 1);
+                    bool_ret_code = cg_ptr_->SearchPolytopeOnPath(prefix, sfc, shifted_sfc_start_pt_,
+                                                                  cfg_.use_fov_cut, true, nullptr, true);
+                }
+                if (!bool_ret_code && cfg_.traj_clearance_check_mode >= 2 &&
+                    start_from_held_command_ && last_exp_traj_info.empty() &&
+                    pos_init_state.middleCols<2>(1).norm() < 1e-5 &&
+                    (pos_init_state.col(0) - guide_path.front()).norm() < 1e-5 &&
+                    ros_ptr_->getSimTime() - replan_process_start_WT < cfg_.replan_time_limit) {
+                    // An overlap can fail even at the first bend. Seed CIRI once
+                    // along the clear departure chord, without a corridor join.
+                    const Vec3f &start = guide_path.front();
+                    prefix_end = 0;
+                    for (size_t i = 1; i + 1 < guide_path.size(); ++i) {
+                        const double distance = (guide_path[i] - start).norm();
+                        if (distance > cfg_.corridor_line_max_length || !astar_ptr_->isBodyLineFree(start, guide_path[i])) {
+                            break;
+                        }
+                        if (distance >= 2.0 * cfg_.resolution) {
+                            prefix_end = i;
+                        }
+                    }
+                    if (prefix_end > 0) {
+                        Line departure{start, guide_path[prefix_end]};
+                        Polytope corridor;
+                        bool_ret_code = cg_ptr_->GeneratePolytopeFromLine(departure, corridor) &&
+                            corridor.PointIsInside(departure.first, 0.0) && corridor.PointIsInside(departure.second, 0.0);
+                        if (bool_ret_code) {
+                            sfc = {std::move(corridor)};
+                            shifted_sfc_start_pt_ = Vec3f(9999, 9999, 9999);
+                            guide_path[1] = departure.second;
+                            guide_stamp[1] = guide_stamp[prefix_end];
+                            prefix_end = 1;
+                        }
+                    }
+                }
                 if (bool_ret_code) {
-                    guide_path = std::move(prefix);
+                    guide_path.resize(prefix_end + 1);
                     guide_stamp.resize(guide_path.size());
                     guide_path_length = geometry_utils::computePathLength(guide_path);
                     connected_goal = false;
+                    recovery_stop_time = 0.0;
                     out_exp_traj_info.setGoalConnectedFlag(false);
                     ros_ptr_->info(" -- [SUPER] SFC-PREFIX: building a stop within {:.2f} m of feasible corridor.",
                                    guide_path_length);
@@ -1509,7 +1658,8 @@ namespace super_planner {
                 }
             }
         }
-        if ((pos_fina_state.col(0) - gi_.goal_p).norm() < cfg_.resolution * 2) {
+        if ((connected_goal || recovery_stop_time < 0.0) &&
+            (pos_fina_state.col(0) - gi_.goal_p).norm() < cfg_.resolution * 2) {
             if (!cfg_.goal_pva_en) { pos_fina_state.col(1).setZero(); }
             pos_fina_state.col(0) = gi_.goal_p;
         }
@@ -1615,13 +1765,109 @@ namespace super_planner {
             used_general_bc = false;
         }
         time_consuming_[EXP_TRAJ_OPT] = t_exp_opt.stop();
-        {
+        const auto record_exp_condition = [&]() {
             VecDf init_ts;
             vec_Vec3f init_ps;
             exp_traj_opt_->getInitValue(init_ts, init_ps);
             latest_replan.setExpCondition(init_ts, init_ps, pos_init_state, pos_fina_state, sfc);
-        }
-        if (!temp_ret) {
+        };
+        record_exp_condition();
+
+        double waypoint_time = -1.0;
+        bool recovery_prefix_selected = false;
+        const auto recovery_out_of_time = [&]() {
+            return ros_ptr_->getSimTime() - replan_process_start_WT >= cfg_.replan_time_limit;
+        };
+        const auto try_recovery_prefix = [&](const char *reason) {
+            if (recovery_prefix_selected || cfg_.traj_clearance_check_mode < 2 ||
+                !cfg_.fixed_goal_altitude || !cfg_.stop_at_trajectory_end ||
+                !start_from_held_command_ || !last_exp_traj_info.empty() || original_sfc.empty() ||
+                guide_path.size() < 2 || recovery_out_of_time()) {
+                return false;
+            }
+            const auto &held_traj = cmd_traj_info_.posTraj();
+            StatePVAJ held_state;
+            if (!held_traj.getState(held_traj.getTotalDuration(), held_state) ||
+                !held_state.allFinite() ||
+                (held_state.leftCols<3>() - pos_init_state.leftCols<3>()).cwiseAbs().maxCoeff() > 1e-5) {
+                return false;
+            }
+            const Vec3f start = pos_init_state.col(0);
+            const auto &first_corridor = original_sfc.front();
+            if (!first_corridor.PointIsInside(start, 0.0)) {
+                return false;
+            }
+
+            // Advance in guide order. The detour may initially lead away from the goal,
+            // but it must not simply undo the preceding short recovery on this leg.
+            const double min_progress = 2.0 * cfg_.resolution;
+            Vec3f previous_start = start;
+            const auto &previous = last_exp_traj_info.posTraj();
+            if (!gi_.new_goal && last_exp_traj_info.getRecoveryStopTime() == 0.0 &&
+                last_exp_traj_info.getSFCSize() == 1 && !previous.empty() &&
+                previous.getVel(0.0).norm() <= 1e-5 && previous.getAcc(0.0).norm() <= 1e-5) {
+                const Vec3f origin = previous.getPos(0.0);
+                if ((origin - start).norm() <= cfg_.corridor_line_max_length) {
+                    previous_start = origin;
+                }
+            }
+            size_t reachable = 0;
+            for (size_t i = 1; i < guide_path.size(); ++i) {
+                const auto &point = guide_path[i];
+                const Vec3f advance = point - start;
+                if (advance.norm() > cfg_.corridor_line_max_length ||
+                    (point - gi_.goal_p).norm() < min_progress ||
+                    !first_corridor.PointIsInside(point, 0.0) ||
+                    !astar_ptr_->isBodyLineFree(start, point)) {
+                    break;
+                }
+                const bool retraces = advance.dot(start - previous_start) < 0.0 &&
+                    geometry_utils::pointLineSegmentDistance(point, previous_start, start) < cfg_.resolution;
+                if (advance.norm() >= min_progress && !retraces) {
+                    reachable = i;
+                }
+            }
+            if (reachable == 0 || recovery_out_of_time()) {
+                return false;
+            }
+
+            StatePVAJ restart_end = StatePVAJ::Zero();
+            restart_end.col(0) = guide_path[reachable];
+            vec_Vec3f restart_path(guide_path.begin(), guide_path.begin() + reachable + 1);
+            vector<double> restart_stamp(guide_stamp.begin(), guide_stamp.begin() + reachable + 1);
+            PolytopeVec restart_sfc{first_corridor};
+            Trajectory candidate;
+            TimeConsuming t_recovery_opt("t_recovery_opt", false);
+            const bool solved = exp_traj_opt_->optimize(pos_init_state, restart_end, restart_path, restart_stamp,
+                                                        restart_sfc, candidate);
+            time_consuming_[EXP_TRAJ_OPT] += t_recovery_opt.stop();
+            const double duration = candidate.getTotalDuration();
+            StatePVAJ initial_state, final_state;
+            if (!solved || !std::isfinite(duration) || duration < cfg_.sample_traj_dt ||
+                !candidate.getState(0.0, initial_state) || !initial_state.allFinite() ||
+                (initial_state.leftCols<3>() - pos_init_state.leftCols<3>()).cwiseAbs().maxCoeff() > 1e-5 ||
+                !candidate.getState(duration, final_state) || !final_state.allFinite() ||
+                (final_state.leftCols<3>() - restart_end.leftCols<3>()).cwiseAbs().maxCoeff() > 1e-5 ||
+                std::isfinite(firstBlockedBodySample(*map_ptr_, cfg_, candidate, 0.0, duration)) ||
+                recovery_out_of_time()) {
+                return false;
+            }
+
+            out_traj = std::move(candidate);
+            sfc = std::move(restart_sfc);
+            pos_fina_state = restart_end;
+            recovery_stop_time = 0.0;
+            connected_goal = false;
+            waypoint_time = -1.0;
+            recovery_prefix_selected = true;
+            out_exp_traj_info.setGoalConnectedFlag(false);
+            record_exp_condition();
+            ros_ptr_->info(" -- [SUPER] RECOVERY-PREFIX: advancing {:.2f} m before retrying the detour ({}).",
+                           (restart_end.col(0) - start).norm(), reason);
+            return true;
+        };
+
+        if (!temp_ret && !try_recovery_prefix("trajectory optimization failed")) {
             if (pass_through) {
                 out_exp_traj_info.setGoalConnectedFlag(false);
                 ros_ptr_->warn(" -- [SUPER] GOAL-PVA: requested passage could not be solved; goal still pending.");
@@ -1629,8 +1875,7 @@ namespace super_planner {
             ros_ptr_->warn(" -- [SUPER] OptimizationExpTrajInPolytopes for new path failed");
             return FAILED;
         }
-        double waypoint_time = -1.0;
-        if (pass_through) {
+        if (pass_through && connected_goal) {
             const double travel_time = out_traj.getTotalDuration();
             StatePVAJ waypoint_state;
             if (!std::isfinite(travel_time) || !out_traj.getState(travel_time, waypoint_state) ||
@@ -1644,10 +1889,13 @@ namespace super_planner {
             if (stop.empty() || stop.getMaxVelRate() > plan_max_vel + 1e-6) {
                 out_exp_traj_info.setGoalConnectedFlag(false);
                 ros_ptr_->warn(" -- [SUPER] GOAL-PVA: no clear stop after the requested passage; goal still pending.");
-                return FAILED;
+                if (!try_recovery_prefix("waypoint stop unavailable")) {
+                    return FAILED;
+                }
+            } else {
+                waypoint_time = travel_time;
+                out_traj.append(stop);
             }
-            waypoint_time = travel_time;
-            out_traj.append(stop);
         }
         /// WHTF-PLANDBG (round 15, temporary): does MINCO itself plan a low-speed dip near the start of a
         /// NEW-GOAL trajectory?  Print start velocity, minimum speed over the first 1.2 s, speed at 0.5 s
@@ -1674,12 +1922,6 @@ namespace super_planner {
             return FAILED;
         }
 
-        {
-            TimeConsuming t_viz("tviz", false);
-            ros_ptr_->vizExpTraj(out_traj);
-            time_consuming_[VISUALIZATION] += t_viz.stop();
-        }
-
         double new_traj_WT = replan_process_start_WT;
 
         replan_process_start_TT = replan_process_start_WT - guide_pos_traj.start_WT;
@@ -1690,7 +1932,6 @@ namespace super_planner {
             ros_ptr_->error(" -- [SUPER] in [generateExpTraj]: getPartialTrajectoryByTime failed, force return");
             return FAILED;
         }
-        out_exp_traj_info.setSFC(sfc);
         Trajectory temp_exp_traj = old_exp_prefix + out_traj;
         temp_exp_traj.start_WT = new_traj_WT; //last_exp_traj_info.replan_start_WT ;
 
@@ -1775,6 +2016,9 @@ namespace super_planner {
                     temp_exp_traj.start_WT = new_traj_WT;
                     connected_goal = false;
                     waypoint_time = -1.0;
+                    if (recovery_stop_time < 0.0) {
+                        recovery_stop_time = cut;
+                    }
                     out_exp_traj_info.setGoalConnectedFlag(false);
                     ros_ptr_->info(" -- [SUPER] SAFE-PREFIX: using {:.2f} s of clear path and a {:.2f} s stop.",
                                    cut, brake.getTotalDuration());
@@ -1782,9 +2026,19 @@ namespace super_planner {
                     break;
                 }
                 if (!safe_prefix) {
-                    return FAILED;
+                    if (!try_recovery_prefix("candidate blocked before a safe stop")) {
+                        return FAILED;
+                    }
+                    temp_exp_traj = old_exp_prefix + out_traj;
+                    temp_exp_traj.start_WT = new_traj_WT;
                 }
             }
+        }
+        out_exp_traj_info.setSFC(sfc);
+        {
+            TimeConsuming t_viz("tviz", false);
+            ros_ptr_->vizExpTraj(out_traj);
+            time_consuming_[VISUALIZATION] += t_viz.stop();
         }
 
         if (!last_exp_traj_info.empty()) {
@@ -1809,6 +2063,20 @@ namespace super_planner {
             return FAILED;
         }
         if (!last_exp_traj_info.empty()) {
+            const double brake_start = last_exp_traj_info.getRecoveryStopTime();
+            if (brake_start >= 0.0 && replan_process_start_WT + cfg_.replan_forward_dt >=
+                    last_exp_traj_info.getStartWallTime() + brake_start) {
+                const auto reference = guide_pos_traj.getState(replan_state_TT);
+                const auto departure = out_traj.getState(0.0);
+                const double heading_error = std::remainder(new_traj.getPos(0.0).x() - init_yaw[0], 2.0 * M_PI);
+                const double heading_rate_error = new_traj.getVel(0.0).x() - init_yaw[1];
+                if (!reference.allFinite() || !departure.allFinite() || !std::isfinite(heading_error) ||
+                    !std::isfinite(heading_rate_error) || (reference - departure).cwiseAbs().maxCoeff() > 1e-5 ||
+                    std::abs(heading_error) > 1e-5 || std::abs(heading_rate_error) > 1e-5) {
+                    ros_ptr_->warn(" -- [SUPER] BRAKE-HANDOVER: rejected a discontinuous splice.");
+                    return FAILED;
+                }
+            }
             if (!guide_yaw_traj.getPartialTrajectoryByTime(replan_process_start_TT, replan_state_TT,
                                                            old_traj)) {
                 ros_ptr_->error(" -- [SUPER] in [generateExpTraj]: getPartialTrajectoryByTime failed, force return");
@@ -1825,6 +2093,9 @@ namespace super_planner {
         }
         out_exp_traj_info.setTrajectory(new_traj_WT, temp_exp_traj, temp_yaw_traj, on_backup_start_TT,
                                         on_backup_end_TT);
+        if (recovery_stop_time >= 0.0) {
+            out_exp_traj_info.setRecoveryStopTime(old_exp_prefix.getTotalDuration() + recovery_stop_time);
+        }
         if (waypoint_time >= 0.0) {
             out_exp_traj_info.setGoalPassageTime(old_exp_prefix.getTotalDuration() + waypoint_time);
             ros_ptr_->info(" -- [SUPER] GOAL-PVA: candidate passage at {:.2f} s (speed {:.2f} m/s), "
@@ -2170,7 +2441,7 @@ namespace super_planner {
         // 1) check and shift pts
         // 		For start point, must be collision free
         const int plane = cfg_.fixed_goal_altitude ? HORIZONTAL : 0;
-        const bool after_brake = plane && !cmd_traj_info_.empty() && last_exp_traj_info_.getSFCSize() == 0;
+        const bool after_brake = plane && !cmd_traj_info_.empty() && last_exp_traj_info_.getRecoveryStopTime() >= 0.0;
         const int search_flags = plane | (after_brake ? PREFER_FORWARD : 0);
         rog_map::GridType start_type;
         start_type = map_ptr_->getGridType(start_pt);

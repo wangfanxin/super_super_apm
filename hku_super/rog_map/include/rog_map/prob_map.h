@@ -67,6 +67,8 @@ namespace rog_map {
 
         GridType getGridType(const Vec3f &pos) const;
 
+        bool isUnknownUnderObstacle(const Vec3i &id_g, double vertical_range) const;
+
         GridType getInfGridType(const Vec3f &pos) const;
 
         double getMapValue(const Vec3f &pos) const;

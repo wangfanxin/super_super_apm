@@ -112,6 +112,7 @@ namespace super_planner {
 
         CmdTraj cmd_traj_info_;
         ExpTraj last_exp_traj_info_;
+        double last_preference_hold_time_{-1.0};
 
         vector<double> time_consuming_;
 

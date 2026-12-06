@@ -135,7 +135,8 @@ namespace path_search {
         rog_map::vec_Vec3i bodyClearanceCells(const rog_map::Vec3f &start, const rog_map::Vec3f &end,
                                               const rog_map::Vec3i &origin, bool edge_only) const;
 
-        bool bodyCellsClear(const rog_map::vec_Vec3i &offsets, const rog_map::Vec3i &origin) const;
+        bool bodyCellsClear(const rog_map::vec_Vec3i &offsets, const rog_map::Vec3i &origin,
+                            const Vec3f &start, const Vec3f &point, const Vec3f &direction) const;
 
         RET_CODE setup(const rog_map::Vec3f &start_pt, const rog_map::Vec3f &goal_pt, const int &flag,
                        const double &searching_horizon = 9999);
@@ -164,6 +165,10 @@ namespace path_search {
 
         bool isBodyLineFree(const rog_map::Vec3f &start, const rog_map::Vec3f &end) const;
         bool hasNearbyObstacle(const rog_map::Vec3f &start, const rog_map::Vec3f &end) const;
+
+        static bool leavesInitialShadow(const rog_map::ROGMap &map, const rog_map::Vec3i &cell,
+                                        const Vec3f &start, const Vec3f &point,
+                                        const Vec3f &direction, double radius);
 
         RET_CODE pointToPointPathSearch(const rog_map::Vec3f &start_pt, const rog_map::Vec3f &end_pt,
                                         const int &flag,

@@ -107,6 +107,21 @@ def descending_speed_summary(values):
     return summary
 
 
+def horizontal_speed_summary(time, position, velocity, phases, route, start, end):
+    first_position = position[np.searchsorted(time, start), :2]
+    goals = np.vstack((first_position, route[:, :2]))
+    horizontal = {f"leg{index + 1}" for index, distance in
+                  enumerate(np.linalg.norm(np.diff(goals, axis=0), axis=1)) if distance > 0.05}
+    begin = next((stamp for name, stamp, _ in phases if name in horizontal and start <= stamp < end), None)
+    if begin is None:
+        return None
+    timestamps = np.r_[begin, time[(time > begin) & (time < end)], end]
+    speed = np.interp(timestamps, time, np.linalg.norm(velocity[:, :2], axis=1))
+    distance = float(np.dot(np.diff(timestamps), (speed[:-1] + speed[1:]) * 0.5))
+    return {"window_s": [begin, end], "duration_s": end - begin,
+            "distance_m": distance, "mean_mps": distance / (end - begin)}
+
+
 def ordered_hits(t, position, route, radius):
     hits, cursor = [], 0
     for target in route:
@@ -370,6 +385,7 @@ def score(run, world_path, body_radius, waypoint_radius, terminal_speed):
                           "targets_xyz_m": route.tolist(), "hits": hits},
             "terminal": terminal, "clearance": margins, "native_truth": native,
             "path": path_metrics(truth, speed, route, hits),
+            "horizontal_speed": horizontal_speed_summary(t, position, velocity, phases, route, start, end),
             "avoidance": {"blocked_direct_legs": direct_blocks},
             "tracking": followed}
 

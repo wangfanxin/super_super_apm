@@ -66,6 +66,10 @@ class SitlScoreTest(unittest.TestCase):
         self.assertGreater(report["path"]["path_ratio"], 1.3)
         self.assertAlmostEqual(report["path"]["cross_track_m"]["p90"], 0.)
         self.assertAlmostEqual(report["path"]["altitude_error_m"]["p90"], 0.)
+        horizontal = report["horizontal_speed"]
+        self.assertEqual(horizontal["window_s"], [11., 18.])
+        self.assertAlmostEqual(horizontal["distance_m"], 11.6)
+        self.assertAlmostEqual(horizontal["mean_mps"], 11.6 / 7.)
         self.assertAlmostEqual(report["tracking"]["xyz_m"]["p90"], .05)
         self.assertIn("wire_tx", report["tracking"]["timestamp"])
         (self.run / "phase.csv").unlink()

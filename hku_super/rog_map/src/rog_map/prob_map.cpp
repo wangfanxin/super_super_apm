@@ -435,6 +435,31 @@ GridType ProbMap::getGridType(const Vec3f& pos) const {
     return getGridType(id_g);
 }
 
+bool ProbMap::isUnknownUnderObstacle(const Vec3i &id_g, double vertical_range) const {
+    Vec3i probe = id_g;
+    if (getGridType(probe) != GridType::UNKNOWN) {
+        return false;
+    }
+
+    // A downward-looking scan can see the face above the flight plane while
+    // missing the part at body height. A known-free slice breaks that shadow.
+    const int steps = static_cast<int>(std::floor(vertical_range / sc_.resolution + 1e-6));
+    for (int step = 0; step < steps; ++step) {
+        ++probe.z();
+        if (probe.z() >= sc_.virtual_ceil_height_id_g - sc_.safe_margin_i) {
+            break;
+        }
+        const auto type = getGridType(probe);
+        if (type == GridType::OCCUPIED) {
+            return true;
+        }
+        if (type != GridType::UNKNOWN) {
+            break;
+        }
+    }
+    return false;
+}
+
 GridType ProbMap::getInfGridType(const Vec3f& pos) const {
     // NOTE, we consider, if the pos is not inside prob map, it is also out of inf map.
     if(!insideLocalMap(pos)) {
