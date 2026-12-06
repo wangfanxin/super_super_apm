@@ -68,7 +68,7 @@ ROG-Map 在规划侧单独建立 0.05 m 占据网格和 0.10 m 膨胀网格，`i
 
 - **机体与现场坐标**。用 [标定模板](../setup/real_calibration.example.json) 写出 `REAL_CALIB`。它用 `p_W = R_WL p_L + t_WL` 把定位/规划局部系 L 换到飞控局部 ENU 系 W。两系均向上，仅标定水平旋转和三轴平移，速度及加速度只旋转。台架测正东向、正北向、升高和已知航向，核对 ODOMETRY、飞控局部位置与任务坐标。旧 LIO 的初始化朝向和动捕室的绝对轴向各自测一次。
 - **规划高度**。真实 LIO 保留重力对齐，关闭 `level_with_launch_floor` 和 `track_level_floor`。地板斜、台阶、平台或观测退化时，固定水平面容易给出错误高度；真实 LIO 的 Z 仍会有漂移。动捕模式直接用刚体 Z。旧 LIO 飞控配置使用 ExternalNav 作高度源。飞控如果改用气压高度，变化发生在飞控 EKF，SUPER 与点云仍依赖定位源本身的 Z。现场用独立的测高或动捕做静置、已知升降和等高平移，分别记录原点偏差和随时间、路程变化的漂移；连续漂移需先定位，单次标定平移只能校正固定基准。
-- **真实任务**。`mission` 阶段用 `WAYPOINTS` 或 `site.env` 的 `REAL_MISSION` 指定航点文件。格式与仿真一致。`mission.takeoff_alt` 在这个阶段是固定规划高度，单位 m，属于 FCU 局部 ENU，也用于判断准入悬停高度。不同航点采用同一 Z。`REAL_GROUND_L_M`、`REAL_CEILING_L_M` 属于定位 L 系，是 ROG-Map 的虚拟边界。地图以体素对齐上下界并在膨胀层额外留边，确认任务高度在有效走廊内。`REAL_ROBOT_RADIUS_M` 属于规划器机身包络，以实测旋翼外缘与误差预算填写。真机初始速度上限为 0.5 m/s，由 `REAL_SPEED_MPS` 设置。 [航点格式](../README.md#5-自定义航点) · [任务模板](../setup/real_mission.example.yaml) · [真机启动器](../setup/real_session.py)
+- **真实任务**。`mission` 阶段用 `WAYPOINTS` 或 `site.env` 的 `REAL_MISSION` 指定航点文件。格式与仿真一致。`mission.takeoff_alt` 在这个阶段是固定规划高度，单位 m，属于 FCU 局部 ENU，也用于判断准入悬停高度。不同航点采用同一 Z。`REAL_GROUND_L_M`、`REAL_CEILING_L_M` 属于定位 L 系，是 ROG-Map 的虚拟边界。地图以体素对齐上下界并在膨胀层额外留边，确认任务高度在有效走廊内。`REAL_ROBOT_RADIUS_M` 属于规划器机身包络，以实测旋翼外缘与误差预算填写。规划速度、加速度和加加速度通过 `site.env` 设置。 [航点格式](../README.md#5-自定义航点) · [任务模板](../setup/real_mission.example.yaml) · [真机调参速查](#真机调参速查)
 
 ## 真机调参速查
 
@@ -93,15 +93,18 @@ MID-360 LIO 和 LYG 共用 SUPER 规划参数。现场项填对应部署目录�
 
 | 参数 | 修改位置和当前真机值 | 意义 |
 | --- | --- | --- |
-| `REAL_SPEED_MPS` → `traj_opt.boundary.max_vel` | 对应的 `site.env`，默认 **0.50 m/s** | SUPER 的轨迹速度上限，也用来生成连续过点的速度参考。 |
-| `traj_opt.boundary.max_acc`、`max_jerk` | `setup/real_session.py` 的 `planner_profile()`，当前固定 **1.0 m/s²**、**2.0 m/s³** | MINCO 正常轨迹的线加速度和加加速度约束。真机启动器写入这两个值时会覆盖共用 YAML。 |
-| `super_planner.emergency_max_jerk` | 同一真机生成函数，当前固定 **5.0 m/s³** | 常规制动无法满足当前净空时，应急停车轨迹允许的 jerk 上限。 |
+| `REAL_SPEED_MPS` → `traj_opt.boundary.max_vel` | 对应的 `site.env`，默认 **2.0 m/s** | SUPER 的轨迹速度上限，也用来生成连续过点的速度参考。 |
+| `REAL_ACCEL_MPS2` → `traj_opt.boundary.max_acc` | 同一份 `site.env`，默认 **5.0 m/s²** | MINCO 正常轨迹的线加速度约束。 |
+| `REAL_JERK_MPS3` → `traj_opt.boundary.max_jerk` | 同一份 `site.env`，默认 **5.0 m/s³** | MINCO 正常轨迹的加加速度约束，限制加速度变化的快慢。 |
+| `super_planner.emergency_max_jerk` | `setup/real_session.py` 的 `planner_profile()`，**5.0 m/s³** | 常规制动无法满足当前净空时，应急停车轨迹搜索使用的 jerk 上限。 |
 | `super_planner.yaw_dot_max`、`yaw_tangent_tracking` | 共用规划 YAML，3.0 rad/s、`true` | SUPER 航向轨迹的参考角速度尺度及沿轨迹切向跟随设置。飞控的实际转向能力需从航向参考与实测日志核对。 |
-| `super_planner.perception_unknown_ratio`、`perception_slow_vel` | 共用规划 YAML，0.80、0.90 m/s | 前视采样的未知比例超阈值或侧向余量不足时，限速取任务上限与 0.90 m/s 的较小值。真机默认档取 0.50 m/s。 |
+| `super_planner.perception_unknown_ratio`、`perception_slow_vel` | 共用规划 YAML，0.80、0.90 m/s | 前视采样的未知比例超阈值或侧向余量不足时，限速取任务上限与 0.90 m/s 的较小值。 |
 | `fsm.replan_rate`、`super_planner.replan_time_limit`、`replan_forward_dt` | 共用规划 YAML，10 Hz、0.12 s、0.15 s | 分别是重规划请求频率、求解预算和轨迹接续前视时间。用 Orin 实测耗时及 PVA 下发间隔核对接续余量。 |
 | 实际起飞质量、`PSC_*`、`ATC_*`、`EK3_SRCn_*`、`VISO_DELAY_MS` | 称量实机，并查看飞控的当前参数和 DataFlash。共用规划 YAML 的 `traj_opt.flatness.mass` 为 1.63 kg | 位置与姿态跟踪、EKF 定位源和外部导航延迟分别由真机飞控配置。仓库 `fcu_interface/params/` 存的是 SITL 参数。 |
 
-[真机约束覆盖](../setup/real_session.py) · [SUPER 轨迹边界](../hku_super/config/super_planner_sitl_2ms.yaml) · [ArduPilot EKF 数据源](https://ardupilot.org/copter/docs/common-ekf-sources.html)
+LIO 和动捕的现场配置均可按需填写这三项。变量缺省或留空时，按共用 2 m/s 规划 YAML 取默认值。已有 `site.env` 中的显式值优先，例如旧文件里的 `REAL_SPEED_MPS=0.5` 仍按 0.5 m/s 规划。重新启动 `mission` 后，在本次 `planner_real.yaml` 的 `traj_opt.boundary` 核对有效值。
+
+[LIO 现场模板](../lio_real_deploy/site.env.example) · [动捕现场模板](../mocap_real_deploy/site.env.example) · [真机约束覆盖](../setup/real_session.py) · [SUPER 轨迹边界](../hku_super/config/super_planner_sitl_2ms.yaml) · [ArduPilot EKF 数据源](https://ardupilot.org/copter/docs/common-ekf-sources.html)
 
 ### MID-360 Super-LIO
 

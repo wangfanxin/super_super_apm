@@ -71,12 +71,17 @@ def planner_profile(source, altitude_l):
     ground = number("REAL_GROUND_L_M")
     ceiling = number("REAL_CEILING_L_M")
     radius = number("REAL_ROBOT_RADIUS_M", positive=True)
-    speed = number("REAL_SPEED_MPS", 0.5, positive=True)
     if not ground + radius < altitude_l < ceiling - radius:
         raise ValueError("Mission height in the planning frame must clear both virtual planes by the robot radius")
     config = yaml.safe_load(SIM_PLANNER.read_text())
+    boundary = config["traj_opt"]["boundary"]
+    speed = number("REAL_SPEED_MPS", boundary["max_vel"], positive=True)
+    boundary.update(
+        max_vel=speed,
+        max_acc=number("REAL_ACCEL_MPS2", boundary["max_acc"], positive=True),
+        max_jerk=number("REAL_JERK_MPS3", boundary["max_jerk"], positive=True),
+    )
     config["super_planner"].update(robot_r=radius, emergency_max_jerk=5.0)
-    config["traj_opt"]["boundary"].update(max_vel=speed, max_acc=1.0, max_jerk=2.0)
     rog = config["rog_map"]
     rog.update(virtual_ground_height=ground, virtual_ceil_height=ceiling)
     if source == "mocap":
